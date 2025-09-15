@@ -31,6 +31,9 @@ char szIconName[256];
 wchar_t wszIconName[256];
 // グローバル変数
 TCHAR g_szAppName[MAX_PATH];
+// 再試行スレッド用変数
+static HANDLE g_hRetryThread = NULL;
+static BOOL g_bRetryThreadRunning = FALSE;
 
 static int Init(HMODULE hModule)
 {
@@ -53,6 +56,8 @@ static int Init(HMODULE hModule)
 	g_SandBoxedRelease = GetPrivateProfileIntA("OPTION", "SANDBOXED_RELEASE", 0, szIniPath);
 	g_DisableUnloadBonDriver = GetPrivateProfileIntA("OPTION", "DISABLE_UNLOAD_BONDRIVER", 0, szIniPath);
 	g_b25_enable = GetPrivateProfileIntA("OPTION", "B25", 0, szIniPath);
+	g_RetryInterval = GetPrivateProfileIntA("OPTION", "RETRY_INTERVAL", 30000, szIniPath); // ms
+	g_MaxRetries = GetPrivateProfileIntA("OPTION", "MAX_RETRIES", 5, szIniPath);
 	// INIファイルからアイコンの名前を取得
 	GetPrivateProfileStringA("OPTION", "ICON", "BDPEX_ICON_DEFAULT", szIconName, sizeof(szIconName), szIniPath);
 	MultiByteToWideChar(CP_ACP, 0, szIconName, -1, wszIconName, sizeof(wszIconName) / sizeof(wszIconName[0]));
@@ -218,6 +223,9 @@ static int Init(HMODULE hModule)
 			vstDriver[j - 1].strBonDriver = ppDriver[j];
 			vstDriver[j - 1].hModule = NULL;
 			vstDriver[j - 1].bUsed = FALSE;
+			vstDriver[j - 1].bFailed = FALSE;
+			vstDriver[j - 1].dwLastAttempt = 0;
+			vstDriver[j - 1].nRetryCount = 0;
 		}
 	}
 }
@@ -326,7 +334,10 @@ cProxyServerEx::~cProxyServerEx()
 	while (it != g_InstanceList.end())
 	{
 		if (*it == this)
-			g_InstanceList.erase(it++); // インスタンスリストから自身を削除
+		{
+			g_InstanceList.erase(it++);
+			break;
+		}
 		else
 		{
 			if ((m_hModule != NULL) && (m_hModule == (*it)->m_hModule))
@@ -334,20 +345,28 @@ cProxyServerEx::~cProxyServerEx()
 			++it;
 		}
 	}
+	g_Lock.Leave();
 	if (bRelease)
 	{
 		if (m_hTsRead)
 		{
-			m_pTsReaderArg->StopTsRead = TRUE;
-			::WaitForSingleObject(m_hTsRead, INFINITE);
+			{
+				LOCK(m_pTsReaderArg->TsLock);
+				m_pTsReaderArg->StopTsRead = TRUE;
+			}
+			::WaitForSingleObject(m_hTsRead, 5000); // タイムアウト追加
 			::CloseHandle(m_hTsRead);
-			delete m_pTsReaderArg;
+			{
+				LOCK(m_pTsReaderArg->TsLock);
+				delete m_pTsReaderArg;
+			}
 		}
 
-		Release(); // リソースの解放
+		try { Release(); } catch (...) {} // リソースの解放
 
 		if (m_hModule)
 		{
+			LOCK(g_Lock);
 			std::vector<stDriver> &vstDriver = DriversMap.at(m_pDriversMapKey);
 			vstDriver[m_iDriverNo].bUsed = FALSE;
 			if (!g_DisableUnloadBonDriver)
@@ -355,6 +374,7 @@ cProxyServerEx::~cProxyServerEx()
 				::FreeLibrary(m_hModule); // モジュールを解放
 				vstDriver[m_iDriverNo].hModule = NULL;
 			}
+			g_Lock.Leave();
 		}
 	}
 	else
@@ -363,7 +383,10 @@ cProxyServerEx::~cProxyServerEx()
 			StopTsReceive(); // TS受信を停止
 	}
 	if (m_s != INVALID_SOCKET)
-		::closesocket(m_s); // ソケットを閉じる
+	{
+		::shutdown(m_s, SD_BOTH);
+		::closesocket(m_s);
+	}
 }
 
 DWORD WINAPI cProxyServerEx::Reception(LPVOID pv)
@@ -1211,6 +1234,9 @@ int cProxyServerEx::ReceiverHelper(char *pDst, DWORD left)
 		if ((len = ::select((int)(m_s + 1), &rd, NULL, NULL, &tv)) == SOCKET_ERROR)
 		{
 			ret = -2;
+#if _DEBUG && DETAILLOG
+			_RPT1(_CRT_WARN, "ReceiverHelper: select error %d\n", WSAGetLastError());
+#endif
 			goto err;
 		}
 
@@ -1218,17 +1244,23 @@ int cProxyServerEx::ReceiverHelper(char *pDst, DWORD left)
 			continue;
 
 		// MSDNのrecv()のソース例とか見る限り、"SOCKET_ERROR"が負の値なのは保証されてるっぽい
-		if ((len = ::recv(m_s, pDst, left, 0)) <= 0)
+		len = ::recv(m_s, pDst, (int)left, 0);
+		if (len == SOCKET_ERROR || len == 0)
 		{
 			ret = -3;
+#if _DEBUG && DETAILLOG
+			_RPT2(_CRT_WARN, "ReceiverHelper: recv error %d, len %d\n", WSAGetLastError(), len);
+#endif
 			goto err;
 		}
+		if (len < 0) len = 0; // 安全策
 		left -= len;
 		pDst += len;
 	}
 	return 0;
 err:
 	m_Error.Set();
+	::shutdown(m_s, SD_BOTH); // 即切断
 	return ret;
 }
 
@@ -1241,7 +1273,15 @@ DWORD WINAPI cProxyServerEx::Receiver(LPVOID pv)
 
 	for (;;)
 	{
-		pPh = new cPacketHolder(16);
+		try
+		{
+			pPh = new cPacketHolder(16);
+		}
+		catch (...)
+		{
+			ret = 205;
+			goto end;
+		}
 		left = sizeof(stPacketHead);
 		p = (char *)&(pPh->m_pPacket->head);
 		if (pProxy->ReceiverHelper(p, left) != 0)
@@ -1250,9 +1290,12 @@ DWORD WINAPI cProxyServerEx::Receiver(LPVOID pv)
 			goto end;
 		}
 
-		if (!pPh->IsValid())
+		if (!pPh->IsValid() || pPh->GetBodyLength() > 1024) // 追加上限チェック
 		{
 			pProxy->m_Error.Set();
+#if _DEBUG && DETAILLOG
+			_RPT1(_CRT_WARN, "Receiver: Invalid packet\n");
+#endif
 			ret = 202;
 			goto end;
 		}
@@ -1272,10 +1315,18 @@ DWORD WINAPI cProxyServerEx::Receiver(LPVOID pv)
 				ret = 203;
 				goto end;
 			}
-			cPacketHolder *pTmp = new cPacketHolder(left);
-			pTmp->m_pPacket->head = pPh->m_pPacket->head;
-			delete pPh;
-			pPh = pTmp;
+			try
+			{
+				cPacketHolder *pTmp = new cPacketHolder(left);
+				pTmp->m_pPacket->head = pPh->m_pPacket->head;
+				delete pPh;
+				pPh = pTmp;
+			}
+			catch (...)
+			{
+				ret = 206;
+				goto end;
+			}
 		}
 
 		p = (char *)(pPh->m_pPacket->payload);
@@ -1288,7 +1339,7 @@ DWORD WINAPI cProxyServerEx::Receiver(LPVOID pv)
 		pProxy->m_fifoRecv.Push(pPh);
 	}
 end:
-	delete pPh;
+	if (pPh) delete pPh;
 	return ret;
 }
 
@@ -1391,7 +1442,16 @@ DWORD WINAPI cProxyServerEx::TsReader(LPVOID pv)
 	float fSignalLevel = 0;
 	DWORD ret = 300;
 	const DWORD TsPacketBufSize = g_TsPacketBufSize;
-	BYTE *pBuf, *pTsBuf = new BYTE[TsPacketBufSize];
+	const DWORD MaxPacketSize = TsPacketBufSize * 2; // 追加上限
+	BYTE *pBuf, *pTsBuf;
+	try
+	{
+		pTsBuf = new BYTE[TsPacketBufSize];
+	}
+	catch (...)
+	{
+		return 301;
+	}
 #if _DEBUG && DETAILLOG
 	DWORD Counter = 0;
 #endif
@@ -1406,28 +1466,43 @@ DWORD WINAPI cProxyServerEx::TsReader(LPVOID pv)
 			LOCK(TsLock);
 			if ((((now = ::GetTickCount()) - before) >= 1000) || ChannelChanged)
 			{
-				if (pArg->IsB25Enabled() && ChannelChanged)
-					pArg->b25.reset();
-				fSignalLevel = pIBon->GetSignalLevel();
+				try
+				{
+					if (pArg->IsB25Enabled() && ChannelChanged)
+						pArg->b25.reset();
+					fSignalLevel = pIBon->GetSignalLevel();
+				}
+				catch (...)
+				{
+					fSignalLevel = 0;
+				}
 				before = now;
 				ChannelChanged = FALSE;
 			}
-			if (pIBon->GetTsStream(&pBuf, &dwSize, &dwRemain) && (dwSize != 0))
+			try
 			{
+				if (!pIBon->GetTsStream(&pBuf, &dwSize, &dwRemain) || (dwSize == 0))
+					goto next_locked;
+				if (dwSize > MaxPacketSize)
+				{
+					dwSize = 0;
+					goto next_locked;
+				}
 				if (pArg->IsB25Enabled())
 				{
 					pArg->b25.decode(pBuf, dwSize, &pBuf, &dwSize);
-					if (dwSize == 0)
-						goto next;
+					if (dwSize == 0 || dwSize > MaxPacketSize)
+						goto next_locked;
 				}
-				if ((pos + dwSize) < TsPacketBufSize)
+				if ((pos + dwSize) <= TsPacketBufSize) // <= に変更（==で境界）
 				{
 					::memcpy(&pTsBuf[pos], pBuf, dwSize);
 					pos += dwSize;
 					if (dwRemain == 0)
 					{
-						for (auto &&receiver : TsReceiversList)
-							receiver->makePacket(eGetTsStream, pTsBuf, pos, fSignalLevel);
+						std::vector<cProxyServerEx *> receivers(TsReceiversList.begin(), TsReceiversList.end()); // コピーして安全イテレーション
+						for (auto receiver : receivers)
+							if (receiver) receiver->makePacket(eGetTsStream, pTsBuf, pos, fSignalLevel);
 #if _DEBUG && DETAILLOG
 						_RPT3(_CRT_WARN, "makePacket0() : %u : size[%x] / dwRemain[%d]\n", Counter++, pos, dwRemain);
 #endif
@@ -1438,8 +1513,9 @@ DWORD WINAPI cProxyServerEx::TsReader(LPVOID pv)
 				{
 					DWORD left, dwLen = TsPacketBufSize - pos;
 					::memcpy(&pTsBuf[pos], pBuf, dwLen);
-					for (auto &&receiver : TsReceiversList)
-						receiver->makePacket(eGetTsStream, pTsBuf, TsPacketBufSize, fSignalLevel);
+					std::vector<cProxyServerEx *> receivers(TsReceiversList.begin(), TsReceiversList.end());
+					for (auto receiver : receivers)
+						if (receiver) receiver->makePacket(eGetTsStream, pTsBuf, TsPacketBufSize, fSignalLevel);
 #if _DEBUG && DETAILLOG
 					_RPT3(_CRT_WARN, "makePacket1() : %u : size[%x] / dwRemain[%d]\n", Counter++, TsPacketBufSize, dwRemain);
 #endif
@@ -1447,8 +1523,9 @@ DWORD WINAPI cProxyServerEx::TsReader(LPVOID pv)
 					pBuf += dwLen;
 					while (left >= TsPacketBufSize)
 					{
-						for (auto &&receiver : TsReceiversList)
-							receiver->makePacket(eGetTsStream, pBuf, TsPacketBufSize, fSignalLevel);
+						receivers = std::vector<cProxyServerEx *>(TsReceiversList.begin(), TsReceiversList.end()); // 再コピー
+						for (auto receiver : receivers)
+							if (receiver) receiver->makePacket(eGetTsStream, pBuf, TsPacketBufSize, fSignalLevel);
 #if _DEBUG && DETAILLOG
 						_RPT2(_CRT_WARN, "makePacket2() : %u : size[%x]\n", Counter++, TsPacketBufSize);
 #endif
@@ -1459,8 +1536,9 @@ DWORD WINAPI cProxyServerEx::TsReader(LPVOID pv)
 					{
 						if (dwRemain == 0)
 						{
-							for (auto &&receiver : TsReceiversList)
-								receiver->makePacket(eGetTsStream, pBuf, left, fSignalLevel);
+							receivers = std::vector<cProxyServerEx *>(TsReceiversList.begin(), TsReceiversList.end());
+							for (auto receiver : receivers)
+								if (receiver) receiver->makePacket(eGetTsStream, pBuf, left, fSignalLevel);
 #if _DEBUG && DETAILLOG
 							_RPT3(_CRT_WARN, "makePacket3() : %u : size[%x] / dwRemain[%d]\n", Counter++, left, dwRemain);
 #endif
@@ -1472,7 +1550,15 @@ DWORD WINAPI cProxyServerEx::TsReader(LPVOID pv)
 					pos = left;
 				}
 			}
+			catch (...)
+			{
+#if _DEBUG && DETAILLOG
+				_RPT0(_CRT_WARN, "TsReader: Exception in GetTsStream\n");
+#endif
+			}
 		}
+	next_locked:
+		TsLock.Leave();
 	next:
 		if (dwRemain == 0)
 			::Sleep(WAIT_TIME);
@@ -1489,7 +1575,7 @@ void cProxyServerEx::StopTsReceive()
 	// 1. グローバルなインスタンスロック中
 	// 2. かつ、TS受信中(m_hTsRead != NULL)
 	// の2つを満たす状態で呼び出す事
-	m_pTsReaderArg->TsLock.Enter();
+	LOCK(m_pTsReaderArg->TsLock);
 	std::list<cProxyServerEx *>::iterator it = m_pTsReaderArg->TsReceiversList.begin();
 	while (it != m_pTsReaderArg->TsReceiversList.end())
 	{
@@ -1500,13 +1586,12 @@ void cProxyServerEx::StopTsReceive()
 		}
 		++it;
 	}
-	m_pTsReaderArg->TsLock.Leave();
 
 	// このインスタンスはチャンネル排他権を持っているか？
 	if (m_bChannelLock == 0xff)
 	{
 		// 持っていた場合は、排他権取得待ちのインスタンスは存在しているか？
-		if (m_pTsReaderArg->WaitExclusivePrivList.size() > 0)
+		if (!m_pTsReaderArg->WaitExclusivePrivList.empty())
 		{
 			// 存在する場合は、リスト先頭のインスタンスに排他権を引き継ぎ、リストから削除
 			cProxyServerEx *p = m_pTsReaderArg->WaitExclusivePrivList.front();
@@ -1524,11 +1609,16 @@ void cProxyServerEx::StopTsReceive()
 	if (m_pTsReaderArg->TsReceiversList.empty())
 	{
 		m_pTsReaderArg->StopTsRead = TRUE;
-		::WaitForSingleObject(m_hTsRead, INFINITE);
+		m_pTsReaderArg->TsLock.Leave();
+		::WaitForSingleObject(m_hTsRead, 5000); // タイムアウト追加
 		::CloseHandle(m_hTsRead);
 		m_hTsRead = NULL;
 		delete m_pTsReaderArg;
 		m_pTsReaderArg = NULL;
+	}
+	else
+	{
+		m_pTsReaderArg->TsLock.Leave();
 	}
 }
 
@@ -1575,7 +1665,15 @@ BOOL cProxyServerEx::SelectBonDriver(LPCSTR p, BYTE bChannelLock)
 		{
 			hModule = ::LoadLibraryA(vstDriver[i].strBonDriver);
 			if (hModule == NULL)
+			{
+				vstDriver[i].bFailed = TRUE;
+				vstDriver[i].dwLastAttempt = GetTickCount();
+				vstDriver[i].nRetryCount++;
+#if _DEBUG && DETAILLOG
+				_RPT2(_CRT_WARN, "Failed to load BonDriver: %s (attempt %d)\n", vstDriver[i].strBonDriver, vstDriver[i].nRetryCount);
+#endif
 				goto next;
+			}
 			vstDriver[i].hModule = hModule;
 		}
 		m_hModule = hModule;
@@ -1790,24 +1888,35 @@ BOOL cProxyServerEx::SelectBonDriver(LPCSTR p, BYTE bChannelLock)
 	return (m_hModule != NULL);
 }
 
-IBonDriver *cProxyServerEx::CreateBonDriver()
-{
-	if (m_hModule)
+	IBonDriver *cProxyServerEx::CreateBonDriver()
 	{
-		IBonDriver *(*f)() = (IBonDriver *(*)())::GetProcAddress(m_hModule, "CreateBonDriver");
-		if (f)
+		if (m_hModule)
 		{
-			try { m_pIBon = f(); }
-			catch (...) {}
-			if (m_pIBon)
+			IBonDriver *(*f)() = (IBonDriver *(*)())::GetProcAddress(m_hModule, "CreateBonDriver");
+			if (f)
 			{
-				m_pIBon2 = dynamic_cast<IBonDriver2 *>(m_pIBon);
-				m_pIBon3 = dynamic_cast<IBonDriver3 *>(m_pIBon);
+				try { m_pIBon = f(); }
+				catch (...) {}
+				if (m_pIBon)
+				{
+					m_pIBon2 = dynamic_cast<IBonDriver2 *>(m_pIBon);
+					m_pIBon3 = dynamic_cast<IBonDriver3 *>(m_pIBon);
+					return m_pIBon;
+				}
 			}
+			// CreateBonDriver failed, mark as failed for retry
+			LOCK(g_Lock);
+			std::vector<stDriver> &vstDriver = DriversMap.at(m_pDriversMapKey);
+			vstDriver[m_iDriverNo].bFailed = TRUE;
+			vstDriver[m_iDriverNo].dwLastAttempt = GetTickCount();
+			vstDriver[m_iDriverNo].nRetryCount++;
+#if _DEBUG && DETAILLOG
+			_RPT2(_CRT_WARN, "CreateBonDriver failed for %s (attempt %d)\n", vstDriver[m_iDriverNo].strBonDriver, vstDriver[m_iDriverNo].nRetryCount);
+#endif
+			g_Lock.Leave();
 		}
+		return NULL;
 	}
-	return m_pIBon;
-}
 
 const BOOL cProxyServerEx::OpenTuner(void)
 {
