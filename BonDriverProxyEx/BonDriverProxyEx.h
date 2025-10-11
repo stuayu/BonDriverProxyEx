@@ -12,6 +12,7 @@
 #include <typeinfo>
 #include <iostream>
 #include <string>
+#include <algorithm>
 #include "Common.h"
 #include "IBonDriver3.h"
 #ifdef USE_B25_DECODER_DLL
@@ -54,14 +55,20 @@ static EXECUTION_STATE g_ThreadExecutionState;
 
 #define MAX_DRIVERS	64		// ドライバのグループ数とグループ内の数の両方
 static char **g_ppDriver[MAX_DRIVERS];
+
+/**
+ * BonDriverDLLごとのステータス情報を管理する構造体
+ */
 struct stDriver {
 	char *strBonDriver;
 	HMODULE hModule;
 	BOOL bUsed;
 	FILETIME ftLoad;
-	BOOL bFailed;
-	DWORD dwLastAttempt;
-	int nRetryCount;
+	BOOL bFailed; // ロードに失敗したかどうか
+	DWORD dwLastAttempt; // ロードに失敗した時刻を記録（GetTickCount）
+	int nRetryCount; // 再試行回数
+	int loadCount; // ロード回数
+	int bonNumber; // BonDriverの番号(0,1,...)
 };
 static std::unordered_map<char *, std::vector<stDriver> > DriversMap;
 
@@ -118,6 +125,7 @@ public:
 	char *m_pDriversMapKey;
 	int m_iDriverNo;
 	BYTE m_bChannelLock;
+	char *m_strBonDriver;
 #ifdef HAVE_UI
 private:
 #endif

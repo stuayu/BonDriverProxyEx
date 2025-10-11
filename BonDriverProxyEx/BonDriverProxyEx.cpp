@@ -220,13 +220,16 @@ static int Init(HMODULE hModule)
 		std::vector<stDriver> &vstDriver = DriversMap.emplace(ppDriver[0], cntD - 1).first->second;
 		for (int j = 1; j < cntD; j++)
 		{
-			vstDriver[j - 1].strBonDriver = ppDriver[j];
+			vstDriver[j - 1].strBonDriver = ppDriver[j]; // DLL文字列
 			vstDriver[j - 1].hModule = NULL;
-			vstDriver[j - 1].bUsed = FALSE;
+			vstDriver[j - 1].bUsed = FALSE; // 使用中かどうか(使用中: TRUE, 未使用: FALSE)
 			vstDriver[j - 1].bFailed = FALSE;
 			vstDriver[j - 1].dwLastAttempt = 0;
 			vstDriver[j - 1].nRetryCount = 0;
+			vstDriver[j - 1].loadCount = 0;
+			vstDriver[j - 1].bonNumber = j - 1;
 		}
+
 	}
 }
 
@@ -236,12 +239,19 @@ static int Init(HMODULE hModule)
 	{
 		if (g_ppDriver[i] == NULL)
 			break;
-		_RPT2(_CRT_WARN, "%02d: %s\n", i, g_ppDriver[i][0]);
+
+		_RPT2(_CRT_WARN, "Driver Group %02d: %s\n", i, g_ppDriver[i][0]);
 		std::vector<stDriver> &v = DriversMap.at(g_ppDriver[i][0]);
-		for (size_t j = 0; j < v.size(); j++)
-			_RPT1(_CRT_WARN, "  : %s\n", v[j].strBonDriver);
+
+		for (size_t j = 0; j < v.size(); j++) {
+			_RPT4(_CRT_WARN, "  BonDriver: %s\n    hModule: %p\n    bUsed: %d\n    bFailed: %d\n",
+				v[j].strBonDriver, v[j].hModule, v[j].bUsed, v[j].bFailed);
+			_RPT4(_CRT_WARN, "    dwLastAttempt: %lu\n    nRetryCount: %d\n    loadCount: %d\n    bonNumber: %d\n",
+				v[j].dwLastAttempt, v[j].nRetryCount, v[j].loadCount, v[j].bonNumber);
+		}
 	}
 #endif
+
 
 	OSVERSIONINFOEXA osvi = {};
 	osvi.dwOSVersionInfoSize = sizeof(osvi);
@@ -321,7 +331,7 @@ cProxyServerEx::cProxyServerEx() : m_Error(TRUE, FALSE)
 	m_hTsRead = NULL;
 	m_pTsReaderArg = NULL;
 	m_dwSpace = m_dwChannel = 0x7fffffff; // INT_MAX
-	m_pDriversMapKey = NULL;
+	m_pDriversMapKey = m_strBonDriver = NULL;
 	m_iDriverNo = -1;
 	m_iDriverUseOrder = 0;
 }
@@ -366,6 +376,9 @@ cProxyServerEx::~cProxyServerEx()
 
 		if (m_hModule)
 		{
+#if _DEBUG && DETAILLOG2
+			_RPT2(_CRT_WARN, "FreeLibrary : this[%p], m_strBonDriver[%s]\n", this, m_strBonDriver);
+#endif
 			LOCK(g_Lock);
 			std::vector<stDriver> &vstDriver = DriversMap.at(m_pDriversMapKey);
 			vstDriver[m_iDriverNo].bUsed = FALSE;
@@ -492,6 +505,7 @@ DWORD cProxyServerEx::Process()
 				}
 			}
 #endif
+			// コマンド処理(clientからの要求に応じた処理)
 			switch (pPh->GetCommand())
 			{
 			case eSelectBonDriver:
@@ -857,6 +871,7 @@ DWORD cProxyServerEx::Process()
 									m_bTunerOpen = TRUE;
 									m_hTsRead = pInstance1->m_hTsRead;	// この時点でもNULLの可能性はゼロではない
 									m_pTsReaderArg = pInstance1->m_pTsReaderArg;
+									m_strBonDriver = pInstance1->m_strBonDriver;
 									if (m_hTsRead)
 									{
 										m_pTsReaderArg->TsLock.Enter();
@@ -1151,7 +1166,7 @@ DWORD cProxyServerEx::Process()
 						port = 0;
 					}
 					std::vector<stDriver> &vstDriver = DriversMap.at(pInstance->m_pDriversMapKey);
-					len = ::wsprintfA(buf, "%02d: [%s]:[%d] / [%s][%s] / space[%u] ch[%u] / Lock[%d]\n", num, addr, port, pInstance->m_pDriversMapKey, vstDriver[pInstance->m_iDriverNo].strBonDriver, pInstance->m_dwSpace, pInstance->m_dwChannel, pInstance->m_bChannelLock);
+					len = ::wsprintfA(buf, "%02d: [%s]:[%d]\r\n     [%s][%s] / space[%u] ch[%u] / Lock[%d]\n", num, addr, port, pInstance->m_pDriversMapKey, pInstance->m_strBonDriver, pInstance->m_dwSpace, pInstance->m_dwChannel, pInstance->m_bChannelLock);
 					if ((size_t)len >= left)
 					{
 						left += size;
@@ -1650,6 +1665,46 @@ BOOL cProxyServerEx::SelectBonDriver(LPCSTR p, BYTE bChannelLock)
 	// まず使われてないのを探す
 	std::vector<stDriver> &vstDriver = *pvstDriver;
 	int i;
+	std::sort(vstDriver.begin(), vstDriver.end(),
+		[] (const stDriver& a, const stDriver& b)
+		{
+			// 1) 使用中優先（TRUE が先頭）
+			if (a.bUsed != b.bUsed)
+				return a.bUsed == TRUE;
+
+			// 2) ロード回数が少ない順
+			if (a.loadCount != b.loadCount)
+				return a.loadCount < b.loadCount;
+
+			// 3) 最後の試行からの経過時間が長い順（= 降順）
+			const DWORD now = ::GetTickCount();
+
+			// dwLastAttempt == 0 は「未試行」と想定し、経過時間を最大扱いに
+			const DWORD ea = (a.dwLastAttempt != 0) ? (now - a.dwLastAttempt)
+													: (std::numeric_limits<DWORD>::max)();
+			const DWORD eb = (b.dwLastAttempt != 0) ? (now - b.dwLastAttempt)
+													: (std::numeric_limits<DWORD>::max)();
+			if (ea != eb)
+				return ea > eb; // 経過時間が長い方を前に
+
+			// 最終タイブレーク：最後にロード/使用開始された時刻が古い方を前に
+			return (::CompareFileTime(&a.ftLoad, &b.ftLoad) < 0);
+		});
+
+#if _DEBUG && DETAILLOG2
+		for (size_t i = 0; i < vstDriver.size(); i++)
+		{
+			_RPT2(_CRT_WARN, "** SelectBonDriver ** : vstDriver[%zd] : strBonDriver[%s]\n", 
+				i, vstDriver[i].strBonDriver);
+			_RPT4(_CRT_WARN, "bUsed[%d], bonNumber[%d], dwLastAttempt[%lu], bFailed[%d]\n", 
+				vstDriver[i].bUsed, vstDriver[i].bonNumber, vstDriver[i].dwLastAttempt, vstDriver[i].bFailed);
+			_RPT2(_CRT_WARN, "nRetryCount[%d], loadCount[%d]\n", 
+				vstDriver[i].nRetryCount, vstDriver[i].loadCount);
+		}
+		
+#endif
+
+	// 使用順序が0(昇順)なら先頭から、1(降順)なら末尾から探索
 	if (m_iDriverUseOrder == 0)
 		i = 0;
 	else
@@ -1663,9 +1718,11 @@ BOOL cProxyServerEx::SelectBonDriver(LPCSTR p, BYTE bChannelLock)
 			hModule = vstDriver[i].hModule;
 		else
 		{
+			// 未使用のBonDriverが存在している場合、DLLのロードを実行
 			hModule = ::LoadLibraryA(vstDriver[i].strBonDriver);
 			if (hModule == NULL)
 			{
+				// ロードに失敗
 				vstDriver[i].bFailed = TRUE;
 				vstDriver[i].dwLastAttempt = GetTickCount();
 				vstDriver[i].nRetryCount++;
@@ -1675,12 +1732,14 @@ BOOL cProxyServerEx::SelectBonDriver(LPCSTR p, BYTE bChannelLock)
 				goto next;
 			}
 			vstDriver[i].hModule = hModule;
+			vstDriver[i].loadCount++;
 		}
 		m_hModule = hModule;
-		vstDriver[i].bUsed = TRUE;
-		vstDriver[i].ftLoad = ftNow;
-		m_pDriversMapKey = pKey;
-		m_iDriverNo = i;
+		vstDriver[i].bUsed = TRUE; // 使用中に設定
+		vstDriver[i].ftLoad = ftNow; // ロード(もしくは使用開始)時刻を記録
+		m_pDriversMapKey = pKey; // BonDriver群のキーを記録
+		m_iDriverNo = vstDriver[i].bonNumber; // 使用中のBonDriverの相対番号を記録(0,1,...)
+		m_strBonDriver = vstDriver[i].strBonDriver; // 使用中のBonDriverのパスを記録
 
 		// 各種項目再初期化の前に、現在TSストリーム配信中ならその配信対象リストから自身を削除
 		if (m_hTsRead)
@@ -1710,6 +1769,13 @@ BOOL cProxyServerEx::SelectBonDriver(LPCSTR p, BYTE bChannelLock)
 	// 全部使われてたら(あるいはLoadLibrary()出来なければ)、あるインスタンスを使用している
 	// クライアント群のチャンネル優先度の最大値が最も低いインスタンスを選択する
 	// 同値の物が複数あった場合はBonDriverのロード時刻(もしくは使用要求時刻)が古い物を優先
+	// std::sort(vstDriver.begin(), vstDriver.end(),
+	// [] (const stDriver& a, const stDriver& b)
+	// {
+	// 	// 元の並び順位戻す
+	// 	return a.bonNumber < b.bonNumber;
+	// });
+
 	cProxyServerEx *pCandidate = NULL;
 	std::vector<cProxyServerEx *> vpCandidate;
 	for (auto pInstance1 : g_InstanceList)
@@ -1875,6 +1941,7 @@ BOOL cProxyServerEx::SelectBonDriver(LPCSTR p, BYTE bChannelLock)
 		m_dwChannel = pCandidate->m_dwChannel;
 		// 使用するBonDriverのロード時刻(使用要求時刻)を現在時刻で更新
 		vstDriver[m_iDriverNo].ftLoad = ftNow;
+		m_strBonDriver = pCandidate->m_strBonDriver;
 	}
 
 	// 選択したインスタンスが既にTSストリーム配信中なら、その配信対象リストに自身を追加
@@ -2237,8 +2304,11 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT iMsg, WPARAM wParam, LPARAM lParam)
 				port = 0;
 			}
 			std::vector<stDriver> &vstDriver = DriversMap.at(pInstance->m_pDriversMapKey);
-			wsprintfA(buf, "%02d: [%s:%s]:[%d] / Group:[%s] Space[%u] Ch[%u] Lock[%d] / Path:[%s]", num, addr, host, port, pInstance->m_pDriversMapKey, pInstance->m_dwSpace, pInstance->m_dwChannel, pInstance->m_bChannelLock, vstDriver[pInstance->m_iDriverNo].strBonDriver);
-			TextOutA(hDc, 5, 5 + (num * tm.tmHeight), buf, lstrlenA(buf));
+			wsprintfA(buf, "%02d: [%s:%s]:[%d]\r\n     Group:[%s] Space[%u] Ch[%u] Lock[%d]\r\n     Path:[%s]", num, addr, host, port, pInstance->m_pDriversMapKey, pInstance->m_dwSpace, pInstance->m_dwChannel, pInstance->m_bChannelLock, pInstance->m_strBonDriver);
+			
+			RECT rc{ 5, 5 + (num * tm.tmHeight * 3), 5000, 5000 }; // 充分広い右/下境界
+			DrawTextA(hDc, buf, -1, &rc, DT_LEFT | DT_TOP | DT_NOPREFIX);
+
 			num++;
 		}
 		g_Lock.Leave();
