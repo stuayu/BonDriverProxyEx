@@ -126,6 +126,7 @@ public:
 	int m_iDriverNo;
 	BYTE m_bChannelLock;
 	char *m_strBonDriver;
+	LPCTSTR m_channelName;
 #ifdef HAVE_UI
 private:
 #endif

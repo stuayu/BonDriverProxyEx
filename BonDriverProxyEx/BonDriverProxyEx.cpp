@@ -1,5 +1,6 @@
 #define _CRT_SECURE_NO_WARNINGS
 #include "BonDriverProxyEx.h"
+#include <strsafe.h> // For StringCchPrintfW
 
 #if _DEBUG
 #define DETAILLOG	0
@@ -334,6 +335,7 @@ cProxyServerEx::cProxyServerEx() : m_Error(TRUE, FALSE)
 	m_pDriversMapKey = m_strBonDriver = NULL;
 	m_iDriverNo = -1;
 	m_iDriverUseOrder = 0;
+	m_channelName = L"";
 }
 
 cProxyServerEx::~cProxyServerEx()
@@ -634,6 +636,7 @@ DWORD cProxyServerEx::Process()
 				}
 				m_bChannelLock = 0;
 				m_dwSpace = m_dwChannel = 0x7fffffff;	// INT_MAX
+				m_channelName = L"";
 				m_hTsRead = NULL;
 				m_pTsReaderArg = NULL;
 				m_bTunerOpen = FALSE;
@@ -872,6 +875,7 @@ DWORD cProxyServerEx::Process()
 									m_hTsRead = pInstance1->m_hTsRead;	// この時点でもNULLの可能性はゼロではない
 									m_pTsReaderArg = pInstance1->m_pTsReaderArg;
 									m_strBonDriver = pInstance1->m_strBonDriver;
+									m_channelName = pInstance1->m_channelName;
 									if (m_hTsRead)
 									{
 										m_pTsReaderArg->TsLock.Enter();
@@ -1043,6 +1047,7 @@ DWORD cProxyServerEx::Process()
 							ok:
 								m_dwSpace = dwReqSpace;
 								m_dwChannel = dwReqChannel;
+								m_channelName = EnumChannelName(dwReqSpace, dwReqChannel);
 								m_bChannelLock = bChannelLock;
 								makePacket(eSetChannel2, (DWORD)0x00);
 								if (m_hTsRead == NULL)
@@ -1082,6 +1087,7 @@ DWORD cProxyServerEx::Process()
 										{
 											pInstance->m_dwSpace = dwReqSpace;
 											pInstance->m_dwChannel = dwReqChannel;
+											pInstance->m_channelName = m_channelName;
 											// 対象インスタンスがまだ一度もSetChannel()を行っていなかった場合
 											if (pInstance->m_hTsRead == NULL)
 											{
@@ -1939,6 +1945,7 @@ BOOL cProxyServerEx::SelectBonDriver(LPCSTR p, BYTE bChannelLock)
 		m_pTsReaderArg = pCandidate->m_pTsReaderArg;
 		m_dwSpace = pCandidate->m_dwSpace;
 		m_dwChannel = pCandidate->m_dwChannel;
+		m_channelName = pCandidate->m_channelName;
 		// 使用するBonDriverのロード時刻(使用要求時刻)を現在時刻で更新
 		vstDriver[m_iDriverNo].ftLoad = ftNow;
 		m_strBonDriver = pCandidate->m_strBonDriver;
@@ -2304,7 +2311,9 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT iMsg, WPARAM wParam, LPARAM lParam)
 				port = 0;
 			}
 			std::vector<stDriver> &vstDriver = DriversMap.at(pInstance->m_pDriversMapKey);
-			wsprintfA(buf, "%02d: [%s:%s]:[%d]\r\n     Group:[%s] Space[%u] Ch[%u] Lock[%d]\r\n     Path:[%s]", num, addr, host, port, pInstance->m_pDriversMapKey, pInstance->m_dwSpace, pInstance->m_dwChannel, pInstance->m_bChannelLock, pInstance->m_strBonDriver);
+			char channelName[256] = { 0 }; // Allocate a fixed-size buffer
+			int n = WideCharToMultiByte(CP_ACP, 0, pInstance->m_channelName, -1, channelName, sizeof(channelName), "?", nullptr);
+			wsprintfA(buf, "%02d: [%s:%s]:[%d]\r\n     Group:[%s] Space[%u] Ch[%s]:[%u] Lock[%d]\r\n     Path:[%s]", num, addr, host, port, pInstance->m_pDriversMapKey, pInstance->m_dwSpace, channelName, pInstance->m_dwChannel, pInstance->m_bChannelLock, pInstance->m_strBonDriver);
 			
 			RECT rc{ 5, 5 + (num * tm.tmHeight * 3), 5000, 5000 }; // 充分広い右/下境界
 			DrawTextA(hDc, buf, -1, &rc, DT_LEFT | DT_TOP | DT_NOPREFIX);
