@@ -57,8 +57,6 @@ static int Init(HMODULE hModule)
 	g_SandBoxedRelease = GetPrivateProfileIntA("OPTION", "SANDBOXED_RELEASE", 0, szIniPath);
 	g_DisableUnloadBonDriver = GetPrivateProfileIntA("OPTION", "DISABLE_UNLOAD_BONDRIVER", 0, szIniPath);
 	g_b25_enable = GetPrivateProfileIntA("OPTION", "B25", 0, szIniPath);
-	g_RetryInterval = GetPrivateProfileIntA("OPTION", "RETRY_INTERVAL", 30000, szIniPath); // ms
-	g_MaxRetries = GetPrivateProfileIntA("OPTION", "MAX_RETRIES", 5, szIniPath);
 	// INIファイルからアイコンの名前を取得
 	GetPrivateProfileStringA("OPTION", "ICON", "BDPEX_ICON_DEFAULT", szIconName, sizeof(szIconName), szIniPath);
 	MultiByteToWideChar(CP_ACP, 0, szIconName, -1, wszIconName, sizeof(wszIconName) / sizeof(wszIconName[0]));

@@ -72,9 +72,6 @@ struct stDriver {
 };
 static std::unordered_map<char *, std::vector<stDriver> > DriversMap;
 
-static DWORD g_RetryInterval;
-static int g_MaxRetries;
-extern HANDLE g_hRetryThread;
 
 ////////////////////////////////////////////////////////////////////////////////
 
