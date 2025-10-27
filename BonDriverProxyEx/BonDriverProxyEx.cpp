@@ -1487,9 +1487,15 @@ DWORD WINAPI cProxyServerEx::TsReader(LPVOID pv)
 			{
 				try
 				{
-					if (pArg->IsB25Enabled() && ChannelChanged)
+					if (pArg->IsB25Enabled() && ChannelChanged) {
 						pArg->b25.reset();
-					fSignalLevel = pIBon->GetSignalLevel();
+					}
+					// 0xC0000005対策でNULLチェックを追加
+					if (pIBon != nullptr){
+						fSignalLevel = pIBon->GetSignalLevel();
+					} else {
+						fSignalLevel = 0;
+					}
 				}
 				catch (...)
 				{
@@ -1967,12 +1973,22 @@ BOOL cProxyServerEx::SelectBonDriver(LPCSTR p, BYTE bChannelLock)
 			IBonDriver *(*f)() = (IBonDriver *(*)())::GetProcAddress(m_hModule, "CreateBonDriver");
 			if (f)
 			{
-				try { m_pIBon = f(); }
-				catch (...) {}
+				m_pIBon = nullptr;
+				try {
+					m_pIBon = f();
+				}
+				catch (const std::exception& e) {
+					OutputDebugStringA("BonDriverProxyEx: CreateBonDriver() C++ exception\n");
+					m_pIBon = nullptr;
+				}
+				catch (...) {
+					OutputDebugStringA("BonDriverProxyEx: CreateBonDriver() unknown C++ exception\n");
+					m_pIBon = nullptr;
+				}
 				if (m_pIBon)
 				{
-					m_pIBon2 = dynamic_cast<IBonDriver2 *>(m_pIBon);
-					m_pIBon3 = dynamic_cast<IBonDriver3 *>(m_pIBon);
+					m_pIBon2 = dynamic_cast<IBonDriver2*>(m_pIBon);
+					m_pIBon3 = dynamic_cast<IBonDriver3*>(m_pIBon);
 					return m_pIBon;
 				}
 			}
