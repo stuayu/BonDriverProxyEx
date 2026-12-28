@@ -348,22 +348,19 @@ cProxyServerEx::cProxyServerEx() : m_Error(TRUE, FALSE)
 cProxyServerEx::~cProxyServerEx()
 {
 	LOCK(g_Lock); // グローバルロックを取得
-	BOOL bRelease = TRUE;
-	std::list<cProxyServerEx *>::iterator it = g_InstanceList.begin();
-	while (it != g_InstanceList.end())
+	g_InstanceList.remove(this);
+
+	// チューナのインスタンス(IBonDriver)を他のクライアントと共有しているか
+	BOOL bShared = FALSE;
+	for (auto pInstance : g_InstanceList)
 	{
-		if (*it == this)
+		if (m_pIBon != NULL && pInstance->m_pIBon == m_pIBon)
 		{
-			g_InstanceList.erase(it++);
-		}
-		else
-		{
-			if ((m_hModule != NULL) && (m_hModule == (*it)->m_hModule))
-				bRelease = FALSE; // 他のインスタンスが同じモジュールを使用している場合
-			++it;
+			bShared = TRUE;
+			break;
 		}
 	}
-	if (bRelease)
+	if (!bShared)
 	{
 		if (m_hTsRead)
 		{
@@ -374,26 +371,14 @@ cProxyServerEx::~cProxyServerEx()
 		}
 
 		try { Release(); } catch (...) {} // リソースの解放
-
-		if (m_hModule)
-		{
-#if _DEBUG && DETAILLOG2
-			_RPT2(_CRT_WARN, "FreeLibrary : this[%p], m_strBonDriver[%s]\n", this, m_strBonDriver);
-#endif
-			std::vector<stDriver> &vstDriver = DriversMap.at(m_pDriversMapKey);
-			vstDriver[m_iDriverNo].bUsed = FALSE;
-			if (!g_DisableUnloadBonDriver)
-			{
-				::FreeLibrary(m_hModule); // モジュールを解放
-				vstDriver[m_iDriverNo].hModule = NULL;
-			}
-		}
 	}
 	else
 	{
 		if (m_hTsRead)
 			StopTsReceive(); // TS受信を停止
 	}
+	// 使うクライアントがいなくなったBonDriverの枠とモジュールを解放
+	FreeUnusedDrivers();
 	if (m_s != INVALID_SOCKET)
 	{
 		::shutdown(m_s, SD_BOTH);
@@ -818,18 +803,6 @@ DWORD cProxyServerEx::Process()
 											{
 												Release();
 												// m_pIBon = NULL;
-												// かつモジュール使用者も無しならモジュールリリース
-												if (!bModule)
-												{
-													std::vector<stDriver> &vstDriver = DriversMap.at(m_pDriversMapKey);
-													vstDriver[m_iDriverNo].bUsed = FALSE;
-													if (!g_DisableUnloadBonDriver)
-													{
-														::FreeLibrary(m_hModule);
-														vstDriver[m_iDriverNo].hModule = NULL;
-													}
-													// m_hModule = NULL;
-												}
 											}
 										}
 										else	// 他にチューナ使用者有りの場合
@@ -1227,6 +1200,12 @@ DWORD cProxyServerEx::Process()
 
 			default:
 				break;
+			}
+			// 選局でチューナを移った場合、元の枠が使用中のまま残らないようにする
+			if (pPh->GetCommand() == eSetChannel2)
+			{
+				LOCK(g_Lock);
+				FreeUnusedDrivers();
 			}
 			delete pPh;
 			break;
@@ -2008,11 +1987,12 @@ BOOL cProxyServerEx::SelectBonDriver(LPCSTR p, BYTE bChannelLock)
 			// CreateBonDriver failed, mark as failed for retry
 			LOCK(g_Lock);
 			std::vector<stDriver> &vstDriver = DriversMap.at(m_pDriversMapKey);
-			vstDriver[m_iDriverNo].bFailed = TRUE;
-			vstDriver[m_iDriverNo].dwLastAttempt = GetTickCount();
-			vstDriver[m_iDriverNo].nRetryCount++;
+			auto drv = std::find_if(vstDriver.begin(), vstDriver.end(), [this](const stDriver &d) { return d.bonNumber == m_iDriverNo; });
+			drv->bFailed = TRUE;
+			drv->dwLastAttempt = GetTickCount();
+			drv->nRetryCount++;
 #if _DEBUG && DETAILLOG
-			_RPT2(_CRT_WARN, "CreateBonDriver failed for %s (attempt %d)\n", vstDriver[m_iDriverNo].strBonDriver, vstDriver[m_iDriverNo].nRetryCount);
+			_RPT2(_CRT_WARN, "CreateBonDriver failed for %s (attempt %d)\n", drv->strBonDriver, drv->nRetryCount);
 #endif
 		}
 		return NULL;
@@ -2038,6 +2018,37 @@ void cProxyServerEx::PurgeTsStream(void)
 {
 	if (m_pIBon)
 		m_pIBon->PurgeTsStream();
+}
+
+// g_Lockを保持して呼ぶこと
+// vstDriverはSelectBonDriver()で並べ替えられるので、添字ではなくbonNumberで照合する
+void cProxyServerEx::FreeUnusedDrivers()
+{
+	for (auto &&pair : DriversMap)
+	{
+		for (auto &&drv : pair.second)
+		{
+			if (!drv.bUsed)
+				continue;
+			BOOL bFind = FALSE;
+			for (auto pInstance : g_InstanceList)
+			{
+				if (pInstance->m_hModule != NULL && pInstance->m_pDriversMapKey == pair.first && pInstance->m_iDriverNo == drv.bonNumber)
+				{
+					bFind = TRUE;
+					break;
+				}
+			}
+			if (bFind)
+				continue;
+			drv.bUsed = FALSE;
+			if (!g_DisableUnloadBonDriver && drv.hModule != NULL)
+			{
+				::FreeLibrary(drv.hModule); // モジュールを解放
+				drv.hModule = NULL;
+			}
+		}
+	}
 }
 
 void cProxyServerEx::Release(void)
