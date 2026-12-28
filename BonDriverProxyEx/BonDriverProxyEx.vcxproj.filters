@@ -46,6 +46,7 @@
     </ResourceCompile>
   </ItemGroup>
   <ItemGroup>
+    <ClInclude Include="MainView.h" />
     <ClInclude Include="..\inc\IBonDriver2.h">
       <Filter>ヘッダー ファイル</Filter>
     </ClInclude>

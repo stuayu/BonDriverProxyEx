@@ -65,11 +65,20 @@ static int Init(HMODULE hModule)
 	{
 		B25Decoder::strip = GetPrivateProfileIntA("OPTION", "STRIP", 1, szIniPath);
 		B25Decoder::emm_proc = GetPrivateProfileIntA("OPTION", "EMM", 0, szIniPath);
-		B25Decoder::multi2_round = GetPrivateProfileIntA("OPTION", "MULTI2ROUND", 4, szIniPath);
+		{
+			// 負の値だとデコードが終わらなくなる
+			const int n = GetPrivateProfileIntA("OPTION", "MULTI2ROUND", 4, szIniPath);
+			B25Decoder::multi2_round = (n > 0) ? n : 4;
+		}
 	}
 
-	g_PacketFifoSize = GetPrivateProfileIntA("SYSTEM", "PACKET_FIFO_SIZE", 64, szIniPath);
-	g_TsPacketBufSize = GetPrivateProfileIntA("SYSTEM", "TSPACKET_BUFSIZE", (188 * 1024), szIniPath);
+	{
+		// 負の値は巨大なサイズに化けるので、範囲外は既定値にする
+		const int nFifo = GetPrivateProfileIntA("SYSTEM", "PACKET_FIFO_SIZE", 64, szIniPath);
+		g_PacketFifoSize = (nFifo > 0) ? nFifo : 64;
+		const int nBuf = GetPrivateProfileIntA("SYSTEM", "TSPACKET_BUFSIZE", (188 * 1024), szIniPath);
+		g_TsPacketBufSize = (nBuf >= 188 && nBuf <= 64 * 1024 * 1024) ? nBuf : (188 * 1024);
+	}
 
 	char szPriority[128];
 	GetPrivateProfileStringA("SYSTEM", "PROCESSPRIORITY", "NORMAL", szPriority, sizeof(szPriority), szIniPath);
@@ -128,7 +137,7 @@ static int Init(HMODULE hModule)
 
 	int cntD, cntT = 0; // ドライバカウントの初期化
 	size_t dirPathLen, bufLen = 0U; // パス長とバッファ長の初期化
-	char *str, *strPath, *pos, *pp[MAX_DRIVERS], **ppDriver; // 文字列ポインタの宣言
+	char *str, *strPath, *pos, *pp[MAX_DRIVERS + 1], **ppDriver; // 文字列ポインタの宣言
 	char tag[4], buf[MAX_PATH * 4]; // タグとバッファの宣言
 	char lastChr = '\0'; // 最後の文字の初期化
 
@@ -346,7 +355,6 @@ cProxyServerEx::~cProxyServerEx()
 		if (*it == this)
 		{
 			g_InstanceList.erase(it++);
-			break;
 		}
 		else
 		{
@@ -355,21 +363,14 @@ cProxyServerEx::~cProxyServerEx()
 			++it;
 		}
 	}
-	g_Lock.Leave();
 	if (bRelease)
 	{
 		if (m_hTsRead)
 		{
-			{
-				LOCK(m_pTsReaderArg->TsLock);
-				m_pTsReaderArg->StopTsRead = TRUE;
-			}
-			::WaitForSingleObject(m_hTsRead, 5000); // タイムアウト追加
+			m_pTsReaderArg->StopTsRead = TRUE;
+			::WaitForSingleObject(m_hTsRead, INFINITE);
 			::CloseHandle(m_hTsRead);
-			{
-				LOCK(m_pTsReaderArg->TsLock);
-				delete m_pTsReaderArg;
-			}
+			delete m_pTsReaderArg;
 		}
 
 		try { Release(); } catch (...) {} // リソースの解放
@@ -379,7 +380,6 @@ cProxyServerEx::~cProxyServerEx()
 #if _DEBUG && DETAILLOG2
 			_RPT2(_CRT_WARN, "FreeLibrary : this[%p], m_strBonDriver[%s]\n", this, m_strBonDriver);
 #endif
-			LOCK(g_Lock);
 			std::vector<stDriver> &vstDriver = DriversMap.at(m_pDriversMapKey);
 			vstDriver[m_iDriverNo].bUsed = FALSE;
 			if (!g_DisableUnloadBonDriver)
@@ -387,7 +387,6 @@ cProxyServerEx::~cProxyServerEx()
 				::FreeLibrary(m_hModule); // モジュールを解放
 				vstDriver[m_iDriverNo].hModule = NULL;
 			}
-			g_Lock.Leave();
 		}
 	}
 	else
@@ -510,7 +509,7 @@ DWORD cProxyServerEx::Process()
 			{
 			case eSelectBonDriver:
 			{
-				if (pPh->GetBodyLength() <= sizeof(char))
+				if (pPh->GetBodyLength() <= sizeof(char) || pPh->m_pPacket->payload[pPh->GetBodyLength() - 1] != '\0')
 					makePacket(eSelectBonDriver, FALSE);
 				else
 				{
@@ -1022,6 +1021,21 @@ DWORD cProxyServerEx::Process()
 						}
 						else
 						{
+							// このチューナの配信スレッドが既にあれば相乗りする(2本作るとTSを取り合う)
+							if (m_hTsRead == NULL && m_pIBon != NULL)
+							{
+								for (auto pInstance : g_InstanceList)
+								{
+									if (pInstance != this && pInstance->m_pIBon == m_pIBon && pInstance->m_hTsRead != NULL)
+									{
+										m_hTsRead = pInstance->m_hTsRead;
+										m_pTsReaderArg = pInstance->m_pTsReaderArg;
+										LOCK(m_pTsReaderArg->TsLock);
+										m_pTsReaderArg->TsReceiversList.push_back(this);
+										break;
+									}
+								}
+							}
 							if (m_hTsRead)
 								m_pTsReaderArg->TsLock.Enter();
 							bSuccess = SetChannel(dwReqSpace, dwReqChannel);
@@ -1057,8 +1071,7 @@ DWORD cProxyServerEx::Process()
 									if (bDesiredUseB25 && g_b25_enable)
 									{
 #ifdef USE_B25_DECODER_DLL
-										if (m_pTsReaderArg->b25.load() == FALSE)
-											g_b25_enable = FALSE;
+										m_pTsReaderArg->b25.load();	// 失敗時はIsB25Enabled()がFALSEになる
 #else
 										m_pTsReaderArg->b25.init();
 #endif // USE_B25_DECODER_DLL
@@ -1087,7 +1100,7 @@ DWORD cProxyServerEx::Process()
 											pInstance->m_dwChannel = dwReqChannel;
 											pInstance->m_channelName = m_channelName;
 											// 対象インスタンスがまだ一度もSetChannel()を行っていなかった場合
-											if (pInstance->m_hTsRead == NULL)
+											if (m_hTsRead != NULL && pInstance->m_hTsRead == NULL)
 											{
 												// 強制的に配信開始
 												pInstance->m_bTunerOpen = TRUE;
@@ -1425,7 +1438,7 @@ DWORD WINAPI cProxyServerEx::Sender(LPVOID pv)
 			while (left > 0)
 			{
 				int len = ::send(pProxy->m_s, p, left, 0);
-				if (len == SOCKET_ERROR)
+				if (len <= 0)
 				{
 					pProxy->m_Error.Set();
 					break;
@@ -1583,8 +1596,6 @@ DWORD WINAPI cProxyServerEx::TsReader(LPVOID pv)
 			}
 		}
 	next_locked:
-		TsLock.Leave();
-	next:
 		if (dwRemain == 0)
 			::Sleep(WAIT_TIME);
 	}
@@ -1600,50 +1611,52 @@ void cProxyServerEx::StopTsReceive()
 	// 1. グローバルなインスタンスロック中
 	// 2. かつ、TS受信中(m_hTsRead != NULL)
 	// の2つを満たす状態で呼び出す事
-	LOCK(m_pTsReaderArg->TsLock);
-	std::list<cProxyServerEx *>::iterator it = m_pTsReaderArg->TsReceiversList.begin();
-	while (it != m_pTsReaderArg->TsReceiversList.end())
+	BOOL bStopReader = FALSE;
 	{
-		if (*it == this)
+		LOCK(m_pTsReaderArg->TsLock);
+		std::list<cProxyServerEx *>::iterator it = m_pTsReaderArg->TsReceiversList.begin();
+		while (it != m_pTsReaderArg->TsReceiversList.end())
 		{
-			m_pTsReaderArg->TsReceiversList.erase(it);
-			break;
+			if (*it == this)
+			{
+				m_pTsReaderArg->TsReceiversList.erase(it);
+				break;
+			}
+			++it;
 		}
-		++it;
-	}
 
-	// このインスタンスはチャンネル排他権を持っているか？
-	if (m_bChannelLock == 0xff)
-	{
-		// 持っていた場合は、排他権取得待ちのインスタンスは存在しているか？
-		if (!m_pTsReaderArg->WaitExclusivePrivList.empty())
+		// このインスタンスはチャンネル排他権を持っているか？
+		if (m_bChannelLock == 0xff)
 		{
-			// 存在する場合は、リスト先頭のインスタンスに排他権を引き継ぎ、リストから削除
-			cProxyServerEx *p = m_pTsReaderArg->WaitExclusivePrivList.front();
-			m_pTsReaderArg->WaitExclusivePrivList.pop_front();
-			p->m_bChannelLock = 0xff;
+			// 持っていた場合は、排他権取得待ちのインスタンスは存在しているか？
+			if (!m_pTsReaderArg->WaitExclusivePrivList.empty())
+			{
+				// 存在する場合は、リスト先頭のインスタンスに排他権を引き継ぎ、リストから削除
+				cProxyServerEx *p = m_pTsReaderArg->WaitExclusivePrivList.front();
+				m_pTsReaderArg->WaitExclusivePrivList.pop_front();
+				p->m_bChannelLock = 0xff;
+			}
+		}
+		else
+		{
+			// 持っていない場合は、排他権取得待ちリストに自身が含まれているかもしれないので削除
+			m_pTsReaderArg->WaitExclusivePrivList.remove(this);
+		}
+		// 自分が最後の受信者だった場合は、TS配信スレッドも停止
+		if (m_pTsReaderArg->TsReceiversList.empty())
+		{
+			m_pTsReaderArg->StopTsRead = TRUE;
+			bStopReader = TRUE;
 		}
 	}
-	else
+	// TsReaderはTsLockを取るので、ロックを解放してから終了を待つ
+	if (bStopReader)
 	{
-		// 持っていない場合は、排他権取得待ちリストに自身が含まれているかもしれないので削除
-		m_pTsReaderArg->WaitExclusivePrivList.remove(this);
-	}
-
-	// 自分が最後の受信者だった場合は、TS配信スレッドも停止
-	if (m_pTsReaderArg->TsReceiversList.empty())
-	{
-		m_pTsReaderArg->StopTsRead = TRUE;
-		m_pTsReaderArg->TsLock.Leave();
-		::WaitForSingleObject(m_hTsRead, 5000); // タイムアウト追加
+		::WaitForSingleObject(m_hTsRead, INFINITE);
 		::CloseHandle(m_hTsRead);
 		m_hTsRead = NULL;
 		delete m_pTsReaderArg;
 		m_pTsReaderArg = NULL;
-	}
-	else
-	{
-		m_pTsReaderArg->TsLock.Leave();
 	}
 }
 
@@ -2001,7 +2014,6 @@ BOOL cProxyServerEx::SelectBonDriver(LPCSTR p, BYTE bChannelLock)
 #if _DEBUG && DETAILLOG
 			_RPT2(_CRT_WARN, "CreateBonDriver failed for %s (attempt %d)\n", vstDriver[m_iDriverNo].strBonDriver, vstDriver[m_iDriverNo].nRetryCount);
 #endif
-			g_Lock.Leave();
 		}
 		return NULL;
 	}
@@ -2121,9 +2133,9 @@ static int Listen(char *host, char *port)
 		h[nhost++] = p;
 		if ((p = strchr(p, ',')) != NULL)
 		{
-			char *q = p - 1;
-			while (*q == ' ' || *q == '\t')
-				*q-- = '\0';
+			char *q = p;
+			while (q > h[nhost - 1] && (q[-1] == ' ' || q[-1] == '\t'))
+				*--q = '\0';
 			*p++ = '\0';
 			while (*p == ' ' || *p == '\t')
 				*p++ = '\0';
@@ -2212,7 +2224,10 @@ static int Listen(char *host, char *port)
 						if (hThread)
 							CloseHandle(hThread);
 						else
+						{
+							closesocket(csock);
 							delete pProxy;
+						}
 					}
 				}
 				if (len == 0)
@@ -2241,12 +2256,11 @@ void NotifyIcon(int mode)
 		nid.uCallbackMessage = WM_TASKTRAY;
 		nid.hIcon = LoadIcon(g_hInstance, wszIconName);
 		lstrcpy(nid.szTip, g_szAppName);
-		for (;;)
+		// Explorerの準備ができていない間はERROR_TIMEOUT以外でも失敗するので、エラー内容に依らず再試行する
+		for (int i = 0; i < 1000; i++)
 		{
 			if (Shell_NotifyIcon(NIM_ADD, &nid))
 				break;	// 登録成功
-			if (GetLastError() != ERROR_TIMEOUT)
-				break;	// タイムアウト以外のエラーなので諦める
 			Sleep(500);	// ちょっと待ってから確認
 			if (Shell_NotifyIcon(NIM_MODIFY, &nid))
 				break;	// 登録成功してた
@@ -2260,6 +2274,8 @@ void NotifyIcon(int mode)
 	}
 }
 
+#include "MainView.h"
+
 LRESULT CALLBACK WndProc(HWND hWnd, UINT iMsg, WPARAM wParam, LPARAM lParam)
 {
 	static UINT s_iTaskbarRestart;
@@ -2268,9 +2284,11 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT iMsg, WPARAM wParam, LPARAM lParam)
 	{
 	case WM_CREATE:
 		s_iTaskbarRestart = RegisterWindowMessage(_T("TaskbarCreated"));
+		MainView::Create(hWnd, ((LPCREATESTRUCT)lParam)->hInstance);
 		return 0;
 
 	case WM_DESTROY:
+		MainView::Destroy(hWnd);
 		PostQuitMessage(0);
 		return 0;
 
@@ -2281,63 +2299,26 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT iMsg, WPARAM wParam, LPARAM lParam)
 
 	case WM_PAINT:
 	{
+		// 描画は一覧コントロールが行う。状態が変わった時のInvalidateRect()はここで反映する
 		PAINTSTRUCT ps;
-		HDC hDc = BeginPaint(hWnd, &ps);
-		TEXTMETRIC tm;
-		GetTextMetrics(hDc, &tm);
-		union {
-			SOCKADDR_STORAGE ss;
-			SOCKADDR_IN si4;
-			SOCKADDR_IN6 si6;
-		};
-		char addr[INET6_ADDRSTRLEN];
-		char host[NI_MAXHOST];
-		int port, len, num = 0;
-		char buf[2048];
-		g_Lock.Enter();
-		for (auto pInstance : g_InstanceList)
-		{
-			len = sizeof(ss);
-			if (getpeername(pInstance->m_s, (SOCKADDR *)&ss, &len) == 0)
-			{
-				if (ss.ss_family == AF_INET)
-				{
-					// IPv4
-					inet_ntop(AF_INET, &(si4.sin_addr), addr, sizeof(addr));
-					port = ntohs(si4.sin_port);
-				}
-				else
-				{
-					// IPv6
-					inet_ntop(AF_INET6, &(si6.sin6_addr), addr, sizeof(addr));
-					port = ntohs(si6.sin6_port);
-				}
-				// ホスト名を取得
-				if (getnameinfo((SOCKADDR *)&ss, len, host, sizeof(host), NULL, 0, NI_NAMEREQD) != 0)
-				{
-					lstrcpyA(host, "None");
-				}
-			}
-			else
-			{
-				lstrcpyA(addr, "unknown host...");
-				lstrcpyA(host, "None");
-				port = 0;
-			}
-			std::vector<stDriver> &vstDriver = DriversMap.at(pInstance->m_pDriversMapKey);
-			char channelName[256] = { 0 }; // Allocate a fixed-size buffer
-			int n = WideCharToMultiByte(CP_ACP, 0, pInstance->m_channelName, -1, channelName, sizeof(channelName), "?", nullptr);
-			wsprintfA(buf, "%02d: [%s:%s]:[%d]\r\n     Group:[%s] Space[%u] Ch[%s]:[%u] Lock[%d]\r\n     Path:[%s]", num, addr, host, port, pInstance->m_pDriversMapKey, pInstance->m_dwSpace, channelName, pInstance->m_dwChannel, pInstance->m_bChannelLock, pInstance->m_strBonDriver);
-			
-			RECT rc{ 5, 5 + (num * tm.tmHeight * 3), 5000, 5000 }; // 充分広い右/下境界
-			DrawTextA(hDc, buf, -1, &rc, DT_LEFT | DT_TOP | DT_NOPREFIX);
-
-			num++;
-		}
-		g_Lock.Leave();
+		BeginPaint(hWnd, &ps);
 		EndPaint(hWnd, &ps);
+		MainView::Refresh(hWnd);
 		return 0;
 	}
+
+	case WM_TIMER:
+		MainView::Refresh(hWnd);
+		return 0;
+
+	case WM_SIZE:
+		MainView::Resize(LOWORD(lParam), HIWORD(lParam));
+		return 0;
+
+	case WM_NOTIFY:
+		if (MainView::OnNotify(lParam))
+			return TRUE;
+		break;
 
 	case WM_TASKTRAY:
 	{
@@ -2426,6 +2407,9 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT iMsg, WPARAM wParam, LPARAM lParam)
 
 int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE/*hPrevInstance*/, LPSTR/*lpCmdLine*/, int/*nCmdShow*/)
 {
+	// 高DPI環境で文字がぼやけないようにする
+	SetProcessDPIAware();
+
 #if _DEBUG
 	// デバッグ用のログファイルを作成
 	HANDLE hLogFile = CreateFile(_T("BDProxyEx_Debug.log"), GENERIC_WRITE, FILE_SHARE_READ, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
@@ -2502,7 +2486,7 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE/*hPrevInstance*/, LPSTR/*lpCmd
 		wndclass.lpszClassName = szFileNameOnly;
 		wndclass.hIcon = LoadIcon(hInstance, wszIconName);
 		wndclass.hCursor = LoadCursor(NULL, IDC_ARROW);
-		wndclass.hbrBackground = (HBRUSH)GetStockObject(WHITE_BRUSH);
+		wndclass.hbrBackground = NULL;
 		wndclass.lpszMenuName = NULL;
 		wndclass.hIconSm = LoadIcon(hInstance, wszIconName);
 
@@ -2510,7 +2494,7 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE/*hPrevInstance*/, LPSTR/*lpCmd
 		RegisterClassEx(&wndclass);
 
 		// ウィンドウを作成
-		g_hWnd = CreateWindow(szFileNameOnly, szFileNameOnly, WS_OVERLAPPED | WS_SYSMENU | WS_THICKFRAME, CW_USEDEFAULT, 0, 640, 320, NULL, NULL, hInstance, NULL);
+		g_hWnd = CreateWindow(szFileNameOnly, szFileNameOnly, WS_OVERLAPPEDWINDOW, CW_USEDEFAULT, 0, 640, 320, NULL, NULL, hInstance, NULL);
 	}
 
 //  ShowWindow(g_hWnd, nCmdShow);

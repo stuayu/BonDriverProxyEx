@@ -525,6 +525,7 @@
     <ResourceCompile Include="BonDriverProxyEx.rc" />
   </ItemGroup>
   <ItemGroup>
+    <ClInclude Include="MainView.h" />
     <ClInclude Include="..\inc\BdpPacket.h" />
     <ClInclude Include="..\inc\Common.h" />
     <ClInclude Include="..\inc\IBonDriver.h" />

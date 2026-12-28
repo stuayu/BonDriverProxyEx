@@ -55,9 +55,13 @@ static int Init(HMODULE hModule)
 	}
 	g_DesireToUseB25 = (BOOL)GetPrivateProfileIntA("OPTION", "B25", 0, szIniPath);
 
-	g_PacketFifoSize = GetPrivateProfileIntA("SYSTEM", "PACKET_FIFO_SIZE", 64, szIniPath);
-	g_TsFifoSize = GetPrivateProfileIntA("SYSTEM", "TS_FIFO_SIZE", 64, szIniPath);
-	g_TsPacketBufSize = GetPrivateProfileIntA("SYSTEM", "TSPACKET_BUFSIZE", (188 * 1024), szIniPath);
+	// 0や負の値は空のキューの参照や巨大なサイズになるので、既定値にする
+	const int nFifo = GetPrivateProfileIntA("SYSTEM", "PACKET_FIFO_SIZE", 64, szIniPath);
+	g_PacketFifoSize = (nFifo > 0) ? nFifo : 64;
+	const int nTsFifo = GetPrivateProfileIntA("SYSTEM", "TS_FIFO_SIZE", 64, szIniPath);
+	g_TsFifoSize = (nTsFifo > 0) ? nTsFifo : 64;
+	const int nBuf = GetPrivateProfileIntA("SYSTEM", "TSPACKET_BUFSIZE", (188 * 1024), szIniPath);
+	g_TsPacketBufSize = (nBuf >= 188 && nBuf <= 64 * 1024 * 1024) ? nBuf : (188 * 1024);
 
 	return 0;
 }
@@ -215,12 +219,15 @@ DWORD cProxyClient::Process()
 					m_dwBufPos = 0;
 				if (m_pBuf[m_dwBufPos])
 					delete[] m_pBuf[m_dwBufPos];
-				if (pPh->GetBodyLength() == sizeof(TCHAR))
+				if (pPh->GetBodyLength() <= sizeof(TCHAR))
 					m_pBuf[m_dwBufPos] = NULL;
 				else
 				{
-					m_pBuf[m_dwBufPos] = (TCHAR *)(new BYTE[pPh->GetBodyLength()]);
-					::_tcscpy(m_pBuf[m_dwBufPos], (TCHAR *)(pPh->m_pPacket->payload));
+					// 終端がなくても読み過ぎないように、受信した長さだけコピーする
+					const size_t n = pPh->GetBodyLength() / sizeof(TCHAR);
+					m_pBuf[m_dwBufPos] = new TCHAR[n + 1];
+					::memcpy(m_pBuf[m_dwBufPos], pPh->m_pPacket->payload, n * sizeof(TCHAR));
+					m_pBuf[m_dwBufPos][n] = 0;
 				}
 				{
 					LOCK(m_readLock);
@@ -443,7 +450,7 @@ DWORD WINAPI cProxyClient::Sender(LPVOID pv)
 			while (left > 0)
 			{
 				int len = ::send(pProxy->m_s, p, left, 0);
-				if (len == SOCKET_ERROR)
+				if (len <= 0)
 				{
 					pProxy->m_Error.Set();
 					break;
@@ -888,6 +895,7 @@ extern "C" __declspec(dllexport) IBonDriver *CreateBonDriver()
 	HANDLE hThread = ::CreateThread(NULL, 0, cProxyClient::ProcessEntry, pProxy, 0, NULL);
 	if (hThread == NULL)
 		goto err;
+	::CloseHandle(hThread);
 //	pProxy->setThreadHandle(hThread);
 
 	if (pProxy->WaitStartTrigger() == WAIT_OBJECT_0)
