@@ -19,7 +19,7 @@
 #include "B25Decoder/IB25Decoder.h"
 #include "B25Decoder/B25DecoderAdapter.h"
 #else
-#include "aribb25/B25Decoder.h"
+#include "Cas/CasDecoder.h"
 #endif // USE_B25_DECODER_DLL
 
 #define HAVE_UI
@@ -86,7 +86,7 @@ struct stTsReaderArg {
 #ifdef USE_B25_DECODER_DLL
 	B25DecoderAdapter b25;
 #else
-	B25Decoder b25;
+	cCasDecoder b25;
 #endif // USE_B25_DECODER_DLL
 	BOOL bB25Enable;
 	stTsReaderArg()
