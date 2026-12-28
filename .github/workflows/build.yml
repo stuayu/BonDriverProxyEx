@@ -31,6 +31,25 @@ jobs:
           repository: tkmsst/libaribb25
           path: ./libaribb25
 
+      # B61Decoder は private リポジトリのため、_DLL 構成だけ checkout して
+      # CMake で B61Decoder.dll を作り、後段で Build へ同梱する。
+      # Secrets に B61DECODER_TOKEN (stuayu/B61Decoder の読み取り権限を持つ PAT) を設定すること。
+      - name: Checkout B61Decoder
+        if: contains(matrix.configuration, 'DLL')
+        uses: actions/checkout@v4
+        with:
+          repository: stuayu/B61Decoder
+          path: ./B61Decoder
+          token: ${{ secrets.B61DECODER_TOKEN }}
+
+      - name: Build B61Decoder.dll
+        if: contains(matrix.configuration, 'DLL')
+        env:
+          B61_BUILD_TYPE: ${{ contains(matrix.configuration, 'Debug') && 'Debug' || 'Release' }}
+        run: |
+          cmake -S ./B61Decoder/native -B ./B61Decoder/build -G "Visual Studio 17 2022" -A ${{ matrix.platform }}
+          cmake --build ./B61Decoder/build --config $env:B61_BUILD_TYPE
+
       - name: Add msbuild to PATH
         uses: microsoft/setup-msbuild@v2
 
@@ -48,6 +67,10 @@ jobs:
           cd BonDriverProxyEx
           mkdir Build
           copy -R ./${{ matrix.platform }}/${{ matrix.configuration }} ./Build
+          if ('${{ matrix.configuration }}' -like '*DLL*') {
+            $b61BuildType = if ('${{ matrix.configuration }}' -like 'Debug*') { 'Debug' } else { 'Release' }
+            copy ..\\B61Decoder\\build\\$b61BuildType\\B61Decoder.dll ./Build
+          }
           copy BonDriver_Proxy_Sample.ini ./Build
           copy BonDriverProxyEx_Sample.ini ./Build
           copy LICENSE.txt ./Build

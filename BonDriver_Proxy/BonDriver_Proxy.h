@@ -31,6 +31,7 @@ static DWORD g_TsPacketBufSize;
 static int g_ConnectTimeOut;
 static BOOL g_UseMagicPacket;
 static BOOL g_DesireToUseB25;
+static BOOL g_DesireToUseB61;
 static char g_TargetMac[6];
 static char g_TargetHost[MAX_HOST_LEN];
 static char g_TargetPort[MAX_PORT_LEN];

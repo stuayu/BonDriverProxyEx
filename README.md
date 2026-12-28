@@ -100,6 +100,18 @@ BonDriverProxyEx.slnからビルドできます。
 （個人的にはRelease_DLLがお勧めです。）  
 [MEMO.txt](./MEMO.txt)も参照ください。
 
+### B61 (BS4K/BS8K) 複合
+`_DLL` 構成では `BonDriverProxyEx/B61Decoder/` の `B61DecoderAdapter` が
+同フォルダの `B61Decoder.dll` を `CreateB61Decoder` で読み込む
+（`IB61Decoder` は libaribb25 の `IB25Decoder` と同じ形）。
+サーバ側・クライアント側の INI に `B61=1` を設定すると有効になる。
+`B61Decoder.dll` のソースは private な
+[stuayu/B61Decoder](https://github.com/stuayu/B61Decoder) の `native/` で、
+GitHub Actions（`.github/workflows/build.yml`）が `_DLL` 構成だけ
+`stuayu/B61Decoder` を checkout → CMake ビルド → `Build` へ同梱する。
+これには `stuayu/B61Decoder` の読み取り権限を持つ PAT を
+`B61DECODER_TOKEN` という Secret として設定する必要がある。
+
 # 最後に
 こんな感じでしょうか？他にあるかな…  
 ぶっちゃけ自分でも書いてて訳がわからなくなってますが、実際テストパターンの網羅性にイマイチ自信が持ててないので、  

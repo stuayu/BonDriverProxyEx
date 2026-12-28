@@ -25,8 +25,14 @@ int B25DecoderAdapter::emm_proc     = 0;
 int B25DecoderAdapter::multi2_round = 4;
 using B25Decoder = B25DecoderAdapter;
 #endif // USE_B25_DECODER_DLL
+#ifdef USE_B61_DECODER_DLL
+int B61DecoderAdapter::strip = 0;
+#endif // USE_B61_DECODER_DLL
 
 static int g_b25_enable;
+#ifdef USE_B61_DECODER_DLL
+static int g_b61_enable;
+#endif // USE_B61_DECODER_DLL
 // アイコンの名前を格納するためのバッファ
 char szIconName[256];
 wchar_t wszIconName[256];
@@ -57,6 +63,11 @@ static int Init(HMODULE hModule)
 	g_SandBoxedRelease = GetPrivateProfileIntA("OPTION", "SANDBOXED_RELEASE", 0, szIniPath);
 	g_DisableUnloadBonDriver = GetPrivateProfileIntA("OPTION", "DISABLE_UNLOAD_BONDRIVER", 0, szIniPath);
 	g_b25_enable = GetPrivateProfileIntA("OPTION", "B25", 0, szIniPath);
+#ifdef USE_B61_DECODER_DLL
+	g_b61_enable = GetPrivateProfileIntA("OPTION", "B61", 0, szIniPath);
+	if (g_b61_enable)
+		B61DecoderAdapter::strip = GetPrivateProfileIntA("OPTION", "B61_STRIP", 0, szIniPath);
+#endif // USE_B61_DECODER_DLL
 	// INIファイルからアイコンの名前を取得
 	GetPrivateProfileStringA("OPTION", "ICON", "BDPEX_ICON_DEFAULT", szIconName, sizeof(szIconName), szIniPath);
 	MultiByteToWideChar(CP_ACP, 0, szIconName, -1, wszIconName, sizeof(wszIconName) / sizeof(wszIconName[0]));
@@ -1050,6 +1061,14 @@ DWORD cProxyServerEx::Process()
 #endif // USE_B25_DECODER_DLL
 									}
 									m_pTsReaderArg->bB25Enable = bDesiredUseB25 && g_b25_enable;
+#ifdef USE_B61_DECODER_DLL
+									{
+										const BOOL bDesiredUseB61 = static_cast<BOOL>(pPh->m_pPacket->head.m_bReserved1 & eDesireToUseB61);
+										if (bDesiredUseB61 && g_b61_enable)
+											m_pTsReaderArg->b61.load();
+										m_pTsReaderArg->bB61Enable = bDesiredUseB61 && g_b61_enable;
+									}
+#endif // USE_B61_DECODER_DLL
 									m_hTsRead = ::CreateThread(NULL, 0, cProxyServerEx::TsReader, m_pTsReaderArg, 0, NULL);
 									if (m_hTsRead == NULL)
 									{
@@ -1482,6 +1501,11 @@ DWORD WINAPI cProxyServerEx::TsReader(LPVOID pv)
 					if (pArg->IsB25Enabled() && ChannelChanged) {
 						pArg->b25.reset();
 					}
+#ifdef USE_B61_DECODER_DLL
+					if (pArg->IsB61Enabled() && ChannelChanged) {
+						pArg->b61.reset();
+					}
+#endif // USE_B61_DECODER_DLL
 					// 0xC0000005対策でNULLチェックを追加
 					if (pIBon != nullptr){
 						fSignalLevel = pIBon->GetSignalLevel();
@@ -1511,6 +1535,14 @@ DWORD WINAPI cProxyServerEx::TsReader(LPVOID pv)
 					if (dwSize == 0 || dwSize > MaxPacketSize)
 						goto next_locked;
 				}
+#ifdef USE_B61_DECODER_DLL
+				if (pArg->IsB61Enabled())
+				{
+					pArg->b61.decode(pBuf, dwSize, &pBuf, &dwSize);
+					if (dwSize == 0 || dwSize > MaxPacketSize)
+						goto next_locked;
+				}
+#endif // USE_B61_DECODER_DLL
 				if ((pos + dwSize) <= TsPacketBufSize) // <= に変更（==で境界）
 				{
 					::memcpy(&pTsBuf[pos], pBuf, dwSize);

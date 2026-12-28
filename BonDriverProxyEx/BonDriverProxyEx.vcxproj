@@ -247,7 +247,7 @@
       </PrecompiledHeader>
       <WarningLevel>Level3</WarningLevel>
       <Optimization>Disabled</Optimization>
-      <PreprocessorDefinitions>USE_B25_DECODER_DLL;WIN32;_DEBUG;_WINDOWS;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <PreprocessorDefinitions>USE_B25_DECODER_DLL;USE_B61_DECODER_DLL;WIN32;_DEBUG;_WINDOWS;%(PreprocessorDefinitions)</PreprocessorDefinitions>
       <SDLCheck>true</SDLCheck>
       <AdditionalIncludeDirectories>..\inc</AdditionalIncludeDirectories>
       <AdditionalOptions>/source-charset:.932 %(AdditionalOptions)</AdditionalOptions>
@@ -301,7 +301,7 @@
       </PrecompiledHeader>
       <WarningLevel>Level3</WarningLevel>
       <Optimization>Disabled</Optimization>
-      <PreprocessorDefinitions>USE_B25_DECODER_DLL;_DEBUG;_WINDOWS;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <PreprocessorDefinitions>USE_B25_DECODER_DLL;USE_B61_DECODER_DLL;_DEBUG;_WINDOWS;%(PreprocessorDefinitions)</PreprocessorDefinitions>
       <SDLCheck>true</SDLCheck>
       <AdditionalIncludeDirectories>..\inc</AdditionalIncludeDirectories>
       <AdditionalOptions>/source-charset:.932 %(AdditionalOptions)</AdditionalOptions>
@@ -369,7 +369,7 @@
       <Optimization>MaxSpeed</Optimization>
       <FunctionLevelLinking>true</FunctionLevelLinking>
       <IntrinsicFunctions>true</IntrinsicFunctions>
-      <PreprocessorDefinitions>USE_B25_DECODER_DLL;WIN32;NDEBUG;_WINDOWS;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <PreprocessorDefinitions>USE_B25_DECODER_DLL;USE_B61_DECODER_DLL;WIN32;NDEBUG;_WINDOWS;%(PreprocessorDefinitions)</PreprocessorDefinitions>
       <SDLCheck>
       </SDLCheck>
       <RuntimeLibrary>MultiThreadedDLL</RuntimeLibrary>
@@ -459,7 +459,7 @@
       <Optimization>MaxSpeed</Optimization>
       <FunctionLevelLinking>true</FunctionLevelLinking>
       <IntrinsicFunctions>true</IntrinsicFunctions>
-      <PreprocessorDefinitions>USE_B25_DECODER_DLL;NDEBUG;_WINDOWS;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <PreprocessorDefinitions>USE_B25_DECODER_DLL;USE_B61_DECODER_DLL;NDEBUG;_WINDOWS;%(PreprocessorDefinitions)</PreprocessorDefinitions>
       <SDLCheck>
       </SDLCheck>
       <RuntimeLibrary>MultiThreadedDLL</RuntimeLibrary>
@@ -542,6 +542,8 @@
     <ClInclude Include="aribb25\ts_common_types.h" />
     <ClInclude Include="aribb25\ts_section_parser.h" />
     <ClInclude Include="aribb25\ts_section_parser_error_code.h" />
+    <ClInclude Include="B61Decoder\IB61Decoder.h" />
+    <ClInclude Include="B61Decoder\B61DecoderAdapter.h" />
     <ClInclude Include="BonDriverProxyEx.h" />
     <ClInclude Include="resource.h" />
   </ItemGroup>

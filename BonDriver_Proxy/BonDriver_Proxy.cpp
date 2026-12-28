@@ -54,6 +54,7 @@ static int Init(HMODULE hModule)
 		}
 	}
 	g_DesireToUseB25 = (BOOL)GetPrivateProfileIntA("OPTION", "B25", 0, szIniPath);
+	g_DesireToUseB61 = (BOOL)GetPrivateProfileIntA("OPTION", "B61", 0, szIniPath);
 
 	// 0や負の値は空のキューの参照や巨大なサイズになるので、既定値にする
 	const int nFifo = GetPrivateProfileIntA("SYSTEM", "PACKET_FIFO_SIZE", 64, szIniPath);
@@ -417,6 +418,7 @@ void cProxyClient::makePacket(enumCommand eCmd, DWORD dw1, DWORD dw2)
 void cProxyClient::makePacket(enumCommand eCmd, DWORD dw1, DWORD dw2, BYTE b)
 {
 	enumOption eOpt = g_DesireToUseB25 ? eDesireToUseB25 : eNoOption;
+	if (g_DesireToUseB61) eOpt = (enumOption)(eOpt | eDesireToUseB61);
 	cPacketHolder *p = new cPacketHolder(eCmd, (sizeof(DWORD) * 2) + sizeof(BYTE), eOpt);
 	DWORD *pos = (DWORD *)(p->m_pPacket->payload);
 	*pos++ = ::htonl(dw1);

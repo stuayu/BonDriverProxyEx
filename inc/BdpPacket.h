@@ -32,6 +32,7 @@ enum enumCommand {
 enum enumOption {
 	eNoOption       = 0x000,
 	eDesireToUseB25 = 0X001,
+	eDesireToUseB61 = 0x002,
 };
 
 #pragma pack(push, 1)

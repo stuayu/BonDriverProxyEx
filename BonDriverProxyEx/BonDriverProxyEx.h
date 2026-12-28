@@ -21,6 +21,10 @@
 #else
 #include "aribb25/B25Decoder.h"
 #endif // USE_B25_DECODER_DLL
+#ifdef USE_B61_DECODER_DLL
+#include "B61Decoder/IB61Decoder.h"
+#include "B61Decoder/B61DecoderAdapter.h"
+#endif // USE_B61_DECODER_DLL
 
 #define HAVE_UI
 #ifdef BUILD_AS_SERVICE
@@ -89,6 +93,10 @@ struct stTsReaderArg {
 	B25Decoder b25;
 #endif // USE_B25_DECODER_DLL
 	BOOL bB25Enable;
+#ifdef USE_B61_DECODER_DLL
+	B61DecoderAdapter b61;
+	BOOL bB61Enable;
+#endif // USE_B61_DECODER_DLL
 	stTsReaderArg()
 		: pIBon(NULL)
 		, StopTsRead(FALSE)
@@ -99,6 +107,10 @@ struct stTsReaderArg {
 		, TsLock()
 		, b25()
 		, bB25Enable(FALSE)
+#ifdef USE_B61_DECODER_DLL
+		, b61()
+		, bB61Enable(FALSE)
+#endif // USE_B61_DECODER_DLL
 	{
 	};
 
@@ -110,6 +122,12 @@ struct stTsReaderArg {
 		return bB25Enable;
 #endif // USE_B25_DECODER_DLL
 	};
+#ifdef USE_B61_DECODER_DLL
+	BOOL IsB61Enabled()
+	{
+		return bB61Enable && b61.is_loaded();
+	};
+#endif // USE_B61_DECODER_DLL
 };
 
 class cProxyServerEx {
