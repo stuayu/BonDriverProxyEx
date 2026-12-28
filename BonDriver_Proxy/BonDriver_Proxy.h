@@ -113,6 +113,7 @@ public:
 
 	inline size_t Size()
 	{
+		LOCK(m_Lock);
 		return size();
 	}
 };
