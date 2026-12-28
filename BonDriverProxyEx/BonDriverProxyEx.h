@@ -152,6 +152,7 @@ private:
 
 	BOOL SelectBonDriver(LPCSTR p, BYTE bChannelLock);
 	IBonDriver *CreateBonDriver();
+	static void FreeUnusedDrivers();
 
 	// IBonDriver
 	const BOOL OpenTuner(void);
