@@ -1,45 +1,89 @@
 ﻿// 情報ウィンドウ(接続中クライアントの一覧)
 // BonDriverProxyEx.cpp から HAVE_UI の場合のみ include する
+// ListView の代わりに、GDI + GDI+ で描画する独自のビューを使う
 #pragma once
-#include <commctrl.h>
-#include <uxtheme.h>
+
+// Debug版の new マクロは GDI+ のヘッダー/クラスと衝突するので、このファイル内では外す
+#pragma push_macro("new")
+#undef new
+
+#include <windows.h>
+#include <objidl.h>
+#include <gdiplus.h>
+#include <cmath>
 #include <map>
 #include <string>
 #include <vector>
 
-#pragma comment(lib, "comctl32.lib")
-#pragma comment(lib, "uxtheme.lib")
-// ビジュアルスタイルを有効にする
-#pragma comment(linker, "\"/manifestdependency:type='win32' name='Microsoft.Windows.Common-Controls' version='6.0.0.0' processorArchitecture='*' publicKeyToken='6595b64144ccf1df' language='*'\"")
+#pragma comment(lib, "gdiplus.lib")
 
 namespace MainView {
 
+// min/max マクロ(GDI+ が必要とする)があるので std::min/std::max は使わない
+static inline int MaxI(int a, int b) { return a > b ? a : b; }
+static inline int MinI(int a, int b) { return a < b ? a : b; }
+
+// ---------------------------------------------------------------------------
+// 状態
+// ---------------------------------------------------------------------------
 static const UINT_PTR TIMER_ID = 1;
-static HWND s_hList = NULL;
-static HFONT s_hFont = NULL;
+static const wchar_t *VIEW_CLASS_NAME = L"BonDriverProxyEx_MainView";
 
-struct Column { const wchar_t *title; int width; int align; };
-static const Column COLUMNS[] = {
-	{ L"クライアント", 160, LVCFMT_LEFT },
-	{ L"アドレス", 150, LVCFMT_LEFT },
-	{ L"グループ", 90, LVCFMT_LEFT },
-	{ L"チャンネル", 170, LVCFMT_LEFT },
-	{ L"Space / Ch", 85, LVCFMT_RIGHT },
-	{ L"優先度", 75, LVCFMT_RIGHT },
-	{ L"BonDriver", 220, LVCFMT_LEFT },
+static HWND s_hParent = NULL;	// 情報ウィンドウ本体
+static HWND s_hView = NULL;		// 自前のビュー(子ウィンドウ)
+static HINSTANCE s_hInstance = NULL;
+static BOOL s_classRegistered = FALSE;
+
+static ULONG_PTR s_gdiplusToken = 0;
+static BOOL s_gdiplusReady = FALSE;
+
+static wchar_t s_faceName[LF_FACESIZE] = { 0 };
+static BOOL s_faceNameValid = FALSE;
+
+// フォントキャッシュ(キー = スケール済み高さ x 太さ)。Destroy() で解放する
+struct FontKey {
+	int height;
+	int weight;
+	bool operator<(const FontKey &o) const
+	{
+		return height < o.height || (height == o.height && weight < o.weight);
+	}
 };
-static const int COLUMN_COUNT = sizeof(COLUMNS) / sizeof(COLUMNS[0]);
+static std::map<FontKey, HFONT> s_fonts;
 
-struct Row { std::wstring cell[COLUMN_COUNT]; };
+// ---------------------------------------------------------------------------
+// 色(96 DPI の論理値ではなく、COLORREF のためスケール不要)
+// ---------------------------------------------------------------------------
+static const COLORREF COL_BG = RGB(0xF3, 0xF3, 0xF3);
+static const COLORREF COL_TEXT = RGB(0x1B, 0x1B, 0x1B);
+static const COLORREF COL_SECONDARY = RGB(0x5C, 0x5C, 0x5C);
+static const COLORREF COL_CARD_BORDER = RGB(0xE5, 0xE5, 0xE5);
+static const COLORREF COL_SEPARATOR = RGB(0xF0, 0xF0, 0xF0);
+static const COLORREF COL_HOVER = RGB(0xEE, 0xF5, 0xFD);
+static const COLORREF COL_WHITE = RGB(0xFF, 0xFF, 0xFF);
+static const COLORREF COL_DRIVER = RGB(0x44, 0x44, 0x44);
+static const COLORREF COL_PILL_BG = RGB(0xFD, 0xE7, 0xC3);
+static const COLORREF COL_PILL_TEXT = RGB(0x6B, 0x3D, 0x00);
 
-// ロック中にコピーしておく値
-struct Client {
-	SOCKET s;
-	std::wstring group, channel, driver;
-	DWORD dwSpace, dwChannel;
-	BYTE bChannelLock;
-};
+static int Scale(HWND hWnd, int value)
+{
+	if (hWnd == NULL || !::IsWindow(hWnd))
+		return value;
+	HDC hDc = ::GetDC(hWnd);
+	if (hDc == NULL)
+		return value;
+	const int dpi = ::GetDeviceCaps(hDc, LOGPIXELSX);
+	::ReleaseDC(hWnd, hDc);
+	return ::MulDiv(value, dpi, 96);
+}
+static int ScaleView(int value)
+{
+	return Scale(s_hView != NULL ? s_hView : s_hParent, value);
+}
 
+// ---------------------------------------------------------------------------
+// データ
+// ---------------------------------------------------------------------------
 static std::wstring Widen(const char *p)
 {
 	if (p == NULL)
@@ -81,9 +125,57 @@ static void GetPeer(SOCKET s, std::wstring &host, std::wstring &address)
 	address += L":" + Widen(port);
 }
 
-static std::vector<Row> Collect()
+// ロック中にコピーしておく値
+struct Client {
+	SOCKET s;
+	std::wstring group, channel, driver;
+	DWORD dwSpace, dwChannel;
+	BYTE bChannelLock;
+};
+
+// 表示用の行。ロックの外で作る
+struct RowData {
+	std::wstring host;		// ホスト名(1行目)
+	std::wstring address;	// アドレス:ポート(2行目)
+	std::wstring group;
+	std::wstring channel;	// 未選局なら L"(未選局)" を入れる
+	std::wstring spaceCh;	// 未選局なら L"-"
+	std::wstring driver;	// 拡張子・ディレクトリを除いたファイル名
+	bool tuned;
+	bool exclusive;			// 優先度 0xff
+	int priority;			// exclusive のときは使わない
+	bool operator==(const RowData &o) const
+	{
+		return host == o.host && address == o.address && group == o.group &&
+			channel == o.channel && spaceCh == o.spaceCh && driver == o.driver &&
+			tuned == o.tuned && exclusive == o.exclusive && priority == o.priority;
+	}
+};
+
+// BonDriver のファイル名だけを取り出す(ディレクトリと .dll は除く)
+static std::wstring DriverBaseName(const std::wstring &driver)
+{
+	if (driver.empty())
+		return L"-";
+	size_t pos = driver.find_last_of(L"\\/");
+	std::wstring base = (pos == std::wstring::npos) ? driver : driver.substr(pos + 1);
+	size_t dot = base.find_last_of(L'.');
+	if (dot != std::wstring::npos)
+	{
+		if (::_wcsicmp(base.c_str() + dot, L".dll") == 0)
+			base = base.substr(0, dot);
+	}
+	// 列見出しが BonDriver なので、共通の接頭辞は省く
+	if (base.size() > 10 && ::_wcsnicmp(base.c_str(), L"BonDriver_", 10) == 0)
+		base = base.substr(10);
+	return base.empty() ? L"-" : base;
+}
+
+static std::vector<RowData> Collect(int &tunerUsed, int &tunerTotal)
 {
 	std::vector<Client> clients;
+	tunerUsed = 0;
+	tunerTotal = 0;
 	g_Lock.Enter();
 	for (auto pInstance : g_InstanceList)
 	{
@@ -97,132 +189,848 @@ static std::vector<Row> Collect()
 		c.bChannelLock = pInstance->m_bChannelLock;
 		clients.push_back(c);
 	}
+	for (auto &kv : DriversMap)
+	{
+		for (auto &drv : kv.second)
+		{
+			tunerTotal++;
+			if (drv.bUsed)
+				tunerUsed++;
+		}
+	}
 	g_Lock.Leave();
 
-	std::vector<Row> rows;
+	std::vector<RowData> rows;
 	for (const Client &c : clients)
 	{
-		Row r;
-		GetPeer(c.s, r.cell[0], r.cell[1]);
-		r.cell[2] = c.group.empty() ? L"-" : c.group;
+		RowData r;
+		GetPeer(c.s, r.host, r.address);
+		r.group = c.group.empty() ? L"-" : c.group;
 		// SetChannel()前はINT_MAX
-		const bool tuned = (c.dwChannel != 0x7fffffff);
-		r.cell[3] = !tuned ? L"(未選局)" : c.channel;
-		r.cell[4] = !tuned ? L"-" : std::to_wstring(c.dwSpace) + L" / " + std::to_wstring(c.dwChannel);
-		r.cell[5] = (c.bChannelLock == 0xff) ? L"排他" : std::to_wstring(static_cast<int>(c.bChannelLock));
-		r.cell[6] = c.driver.empty() ? L"-" : c.driver;
+		r.tuned = (c.dwChannel != 0x7fffffff);
+		r.channel = !r.tuned ? L"(未選局)" : c.channel;
+		r.spaceCh = !r.tuned ? L"-" : std::to_wstring(c.dwSpace) + L" / " + std::to_wstring(c.dwChannel);
+		r.exclusive = (c.bChannelLock == 0xff);
+		r.priority = static_cast<int>(c.bChannelLock);
+		r.driver = DriverBaseName(c.driver);
 		rows.push_back(r);
 	}
 	return rows;
 }
 
-// 一覧を最新の状態にする。変化した所だけ書き換えてちらつきを防ぐ
-static void Refresh(HWND hWnd)
-{
-	if (s_hList == NULL || !::IsWindowVisible(hWnd))
-		return;
-	std::vector<Row> rows = Collect();
-	const int count = static_cast<int>(rows.size());
+// 表示中のデータ(Refresh() で変化があった時だけ差し替える)
+static std::vector<RowData> s_rows;
+static int s_tunerUsed = 0;
+static int s_tunerTotal = 0;
+static int s_scrollPos = 0;	// ピクセル単位のスクロール位置(行エリア内)
+static int s_hoverRow = -1;	// ホバー中の行インデックス(-1 = なし)
 
-	while (ListView_GetItemCount(s_hList) > count)
-		ListView_DeleteItem(s_hList, ListView_GetItemCount(s_hList) - 1);
-	while (ListView_GetItemCount(s_hList) < count)
+// ---------------------------------------------------------------------------
+// フォント
+// ---------------------------------------------------------------------------
+static HFONT MakeFont(int scaledHeight, int weight)
+{
+	if (scaledHeight <= 0)
+		scaledHeight = 1;
+	FontKey key;
+	key.height = scaledHeight;
+	key.weight = weight;
+	std::map<FontKey, HFONT>::iterator it = s_fonts.find(key);
+	if (it != s_fonts.end())
+		return it->second;
+	LOGFONTW lf = {};
+	lf.lfHeight = -scaledHeight;
+	lf.lfWeight = weight;
+	lf.lfCharSet = DEFAULT_CHARSET;
+	lf.lfQuality = CLEARTYPE_QUALITY;
+	lf.lfPitchAndFamily = DEFAULT_PITCH | FF_DONTCARE;
+	if (s_faceNameValid && s_faceName[0] != L'\0')
+		::lstrcpynW(lf.lfFaceName, s_faceName, LF_FACESIZE);
+	else
+		::lstrcpynW(lf.lfFaceName, L"Tahoma", LF_FACESIZE);
+	HFONT hFont = ::CreateFontIndirectW(&lf);
+	if (hFont != NULL)
+		s_fonts[key] = hFont;
+	return hFont;
+}
+static HFONT FontPx(int px, int weight) { return MakeFont(ScaleView(px), weight); }
+
+static SIZE MeasureText(HDC hDc, HFONT hFont, const std::wstring &text)
+{
+	SIZE sz = { 0, 0 };
+	if (hDc == NULL || hFont == NULL || text.empty())
+		return sz;
+	HFONT old = static_cast<HFONT>(::SelectObject(hDc, hFont));
+	::GetTextExtentPoint32W(hDc, text.c_str(), static_cast<int>(text.size()), &sz);
+	::SelectObject(hDc, old);
+	return sz;
+}
+
+static void DrawSingleLine(HDC hDc, HFONT hFont, COLORREF color, const std::wstring &text, const RECT &rc, UINT align)
+{
+	if (hDc == NULL || hFont == NULL || text.empty())
+		return;
+	HFONT old = static_cast<HFONT>(::SelectObject(hDc, hFont));
+	::SetTextColor(hDc, color);
+	::SetBkMode(hDc, TRANSPARENT);
+	RECT r = rc;
+	::DrawTextW(hDc, text.c_str(), -1, &r,
+		DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS | DT_NOPREFIX | align);
+	::SelectObject(hDc, old);
+}
+
+// ---------------------------------------------------------------------------
+// レイアウト
+// ---------------------------------------------------------------------------
+static const wchar_t *COLUMN_TITLES[] = {
+	L"クライアント", L"グループ", L"チャンネル", L"Space / Ch", L"優先度", L"BonDriver",
+};
+static const double COLUMN_WEIGHTS[] = { 1.5, 0.6, 1.5, 0.7, 0.5, 2.2 };
+static const int COLUMN_COUNT = sizeof(COLUMN_TITLES) / sizeof(COLUMN_TITLES[0]);
+static const double COLUMN_WEIGHT_SUM = 7.0;
+
+struct Layout {
+	RECT client = { 0, 0, 0, 0 };
+	RECT headerBlock = { 0, 0, 0, 0 };	// タイトル/サブタイトル/統計カード
+	RECT tableCard = { 0, 0, 0, 0 };	// テーブルを持つ白カード
+	RECT tableHeader = { 0, 0, 0, 0 };	// テーブル内のヘッダー行
+	RECT rowsArea = { 0, 0, 0, 0 };		// スクロールする行エリア
+	int pad = 0;						// 左右パディング(スケール済み)
+	int tablePad = 0;					// テーブルカードの水平パディング
+	int rowHeight = 0;
+	int colX[COLUMN_COUNT] = {};
+	int colW[COLUMN_COUNT] = {};
+};
+
+static void ComputeLayout(const RECT &client, Layout &out)
+{
+	out = Layout();
+	out.client = client;
+	if (client.right <= client.left || client.bottom <= client.top)
+		return;
+	const int pad = ScaleView(24);
+	const int topPad = ScaleView(12);
+	const int gapHeaderTable = ScaleView(16);
+	const int bottomPad = ScaleView(12);
+	out.pad = pad;
+	out.tablePad = ScaleView(16);
+	out.rowHeight = ScaleView(58);
+
+	// ヘッダーブロック: タイトル(24px)+サブタイトル(13px) と統計カードの高さの大きい方
+	const int titleH = ScaleView(32);
+	const int subH = ScaleView(20);
+	const int headerTextH = titleH + ScaleView(4) + subH;
+	// カード高さは描画時に実測するが、ここでは下限として見積もる。
+	// (統計カードの実測高さは Paint 内で再計算され、カードが入りすぎないよう
+	//  テーブルの位置はこの見積りから決める)
+	const int cardEstimateH = ScaleView(8) * 2 + ScaleView(18) + ScaleView(4) + ScaleView(28);
+	const int headerH = MaxI(headerTextH, cardEstimateH);
+	out.headerBlock = { client.left + pad, client.top + topPad,
+						client.right - pad, client.top + topPad + headerH };
+
+	// テーブルカード
+	const int tableTop = out.headerBlock.bottom + gapHeaderTable;
+	const int tableBottom = client.bottom - bottomPad;
+	if (tableBottom > tableTop)
 	{
-		LVITEMW item = {};
-		item.iItem = ListView_GetItemCount(s_hList);
-		::SendMessageW(s_hList, LVM_INSERTITEMW, 0, (LPARAM)&item);
+		out.tableCard = { client.left + pad, tableTop, client.right - pad, tableBottom };
+		const int tableHeaderH = ScaleView(36);
+		out.tableHeader = out.tableCard;
+		out.tableHeader.bottom = MinI(out.tableCard.bottom, out.tableCard.top + tableHeaderH);
+		out.rowsArea = out.tableCard;
+		out.rowsArea.top = out.tableHeader.bottom;
+		out.rowsArea.left += 1;
+		out.rowsArea.right -= 1;
+		out.rowsArea.bottom -= 1;
+	}
+	// 列幅: パディングと列間隔(8px)を除いた幅を重みで配分する
+	RECT inner = out.tableCard;
+	inner.left += out.tablePad;
+	inner.right -= out.tablePad;
+	const int gap = ScaleView(8);
+	const int avail = (inner.right - inner.left) - gap * (COLUMN_COUNT - 1);
+	if (avail > 0)
+	{
+		int used = 0;
+		for (int i = 0; i < COLUMN_COUNT; i++)
+		{
+			int w = 0;
+			if (i < COLUMN_COUNT - 1)
+			{
+				w = static_cast<int>(static_cast<double>(avail) * COLUMN_WEIGHTS[i] / COLUMN_WEIGHT_SUM);
+				if (w < 1)
+					w = 1;
+			}
+			else
+			{
+				w = avail - used;	// 残りを最後の列に寄せ、合計をぴったりにする
+				if (w < 1)
+					w = 1;
+			}
+			out.colX[i] = inner.left + used + (i > 0 ? gap : 0);
+			out.colW[i] = w;
+			used += w + gap;
+		}
+	}
+	else
+	{
+		for (int i = 0; i < COLUMN_COUNT; i++)
+		{
+			out.colX[i] = inner.left;
+			out.colW[i] = 0;
+		}
+	}
+}
+
+static int RowsContentHeight(const Layout &lay)
+{
+	return static_cast<int>(s_rows.size()) * lay.rowHeight;
+}
+
+// ---------------------------------------------------------------------------
+// GDI+ 描画ヘルパー
+// ---------------------------------------------------------------------------
+static Gdiplus::Color ColorFromCOLORREF(COLORREF c)
+{
+	return Gdiplus::Color(GetRValue(c), GetGValue(c), GetBValue(c));
+}
+
+static Gdiplus::GraphicsPath *MakeRoundRectPath(const RECT &rc, int radius)
+{
+	if (radius < 0)
+		radius = 0;
+	Gdiplus::GraphicsPath *path = new Gdiplus::GraphicsPath();
+	const float x = static_cast<float>(rc.left);
+	const float y = static_cast<float>(rc.top);
+	const float w = static_cast<float>(rc.right - rc.left);
+	const float h = static_cast<float>(rc.bottom - rc.top);
+	if (w <= 0.0f || h <= 0.0f)
+		return path;
+	if (radius == 0)
+	{
+		path->AddRectangle(Gdiplus::RectF(x, y, w, h));
+		return path;
+	}
+	const float d = static_cast<float>(radius * 2);
+	path->AddArc(x, y, d, d, 180.0f, 90.0f);
+	path->AddArc(x + w - d, y, d, d, 270.0f, 90.0f);
+	path->AddArc(x + w - d, y + h - d, d, d, 0.0f, 90.0f);
+	path->AddArc(x, y + h - d, d, d, 90.0f, 90.0f);
+	path->CloseFigure();
+	return path;
+}
+
+// 角丸カード(白地+1pxボーダー)。GDI+ が使えない場合は長方形で描く
+static void DrawCardGdi(HDC hDc, const RECT &rc, COLORREF fill, COLORREF border);
+
+static void DrawCard(HDC hDc, Gdiplus::Graphics *graphics, const RECT &rc, int radius, COLORREF fill, COLORREF border)
+{
+	if (rc.right <= rc.left || rc.bottom <= rc.top)
+		return;
+	if (graphics != NULL)
+	{
+		Gdiplus::GraphicsPath *path = MakeRoundRectPath(rc, radius);
+		{
+			Gdiplus::SolidBrush brush(ColorFromCOLORREF(fill));
+			graphics->FillPath(&brush, path);
+		}
+		{
+			Gdiplus::Pen pen(ColorFromCOLORREF(border), 1.0f);
+			graphics->DrawPath(&pen, path);
+		}
+		delete path;
+		graphics->Flush(Gdiplus::FlushIntentionSync);
+	}
+	else
+		DrawCardGdi(hDc, rc, fill, border);
+}
+static void DrawCardGdi(HDC hDc, const RECT &rc, COLORREF fill, COLORREF border)
+{
+	if (rc.right <= rc.left || rc.bottom <= rc.top)
+		return;
+	HBRUSH brush = ::CreateSolidBrush(fill);
+	::FillRect(hDc, &rc, brush);
+	::DeleteObject(brush);
+	HPEN pen = ::CreatePen(PS_SOLID, 1, border);
+	HPEN oldPen = static_cast<HPEN>(::SelectObject(hDc, pen));
+	::MoveToEx(hDc, rc.right - 1, rc.top, NULL);
+	::LineTo(hDc, rc.left, rc.top);
+	::LineTo(hDc, rc.left, rc.bottom - 1);
+	::LineTo(hDc, rc.right - 1, rc.bottom - 1);
+	::LineTo(hDc, rc.right - 1, rc.top);
+	::SelectObject(hDc, oldPen);
+	::DeleteObject(pen);
+}
+
+// ---------------------------------------------------------------------------
+// スクロール
+// ---------------------------------------------------------------------------
+static int ClampScroll(const Layout &lay, int pos)
+{
+	const int maxPos = MaxI(0, RowsContentHeight(lay) - (lay.rowsArea.bottom - lay.rowsArea.top));
+	return MaxI(0, MinI(pos, maxPos));
+}
+
+static void UpdateScrollInfo()
+{
+	if (s_hView == NULL || !::IsWindow(s_hView))
+		return;
+	RECT client = { 0, 0, 0, 0 };
+	::GetClientRect(s_hView, &client);
+	Layout lay;
+	ComputeLayout(client, lay);
+	if (lay.rowsArea.bottom <= lay.rowsArea.top || lay.rowHeight <= 0)
+	{
+		s_scrollPos = 0;
+		return;
+	}
+	s_scrollPos = ClampScroll(lay, s_scrollPos);
+	SCROLLINFO si = {};
+	si.cbSize = sizeof(si);
+	si.fMask = SIF_RANGE | SIF_PAGE | SIF_POS;
+	si.nMin = 0;
+	si.nMax = MaxI(0, RowsContentHeight(lay) - 1);
+	si.nPage = lay.rowsArea.bottom - lay.rowsArea.top;
+	si.nPos = s_scrollPos;
+	::SetScrollInfo(s_hView, SB_VERT, &si, TRUE);
+}
+
+static void ScrollTo(int newPos)
+{
+	if (s_hView == NULL || !::IsWindow(s_hView))
+		return;
+	RECT client = { 0, 0, 0, 0 };
+	::GetClientRect(s_hView, &client);
+	Layout lay;
+	ComputeLayout(client, lay);
+	if (lay.rowsArea.bottom <= lay.rowsArea.top || lay.rowHeight <= 0)
+		return;
+	newPos = ClampScroll(lay, newPos);
+	if (newPos == s_scrollPos)
+		return;
+	s_scrollPos = newPos;
+	SCROLLINFO si = {};
+	si.cbSize = sizeof(si);
+	si.fMask = SIF_POS;
+	si.nPos = s_scrollPos;
+	::SetScrollInfo(s_hView, SB_VERT, &si, TRUE);
+	::InvalidateRect(s_hView, NULL, FALSE);
+}
+
+// ---------------------------------------------------------------------------
+// 描画
+// ---------------------------------------------------------------------------
+static void PaintView(HWND hWnd, HDC hDc)
+{
+	RECT client = { 0, 0, 0, 0 };
+	::GetClientRect(hWnd, &client);
+	if (client.right <= client.left || client.bottom <= client.top)
+		return;
+
+	Layout lay;
+	ComputeLayout(client, lay);
+
+	// 2重バッファ
+	HDC memDc = ::CreateCompatibleDC(hDc);
+	HBITMAP memBmp = NULL;
+	HBITMAP oldBmp = NULL;
+	if (memDc != NULL)
+	{
+		memBmp = ::CreateCompatibleBitmap(hDc, client.right - client.left, client.bottom - client.top);
+		if (memBmp != NULL)
+			oldBmp = static_cast<HBITMAP>(::SelectObject(memDc, memBmp));
 	}
 
-	for (int i = 0; i < count; i++)
+	HDC drawDc = (memDc != NULL && memBmp != NULL) ? memDc : hDc;
 	{
-		for (int j = 0; j < COLUMN_COUNT; j++)
+		HBRUSH bg = ::CreateSolidBrush(COL_BG);
+		::FillRect(drawDc, &client, bg);
+		::DeleteObject(bg);
+	}
+
+	Gdiplus::Graphics *graphics = NULL;
+	if (s_gdiplusReady && memDc != NULL && memBmp != NULL)
+	{
+		graphics = new Gdiplus::Graphics(memDc);
+		graphics->SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
+		graphics->SetTextRenderingHint(Gdiplus::TextRenderingHintClearTypeGridFit);
+	}
+
+	// ---- ヘッダー(タイトル/サブタイトル) ----
+	const int titleLeft = lay.headerBlock.left;
+	const int titleTop = lay.headerBlock.top;
+	RECT titleRect = { titleLeft, titleTop, lay.headerBlock.right, titleTop + ScaleView(32) };
+	DrawSingleLine(drawDc, FontPx(24, FW_BOLD), COL_TEXT, L"接続中のクライアント", titleRect, DT_LEFT);
+	RECT subRect = { titleLeft, titleTop + ScaleView(32) + ScaleView(4),
+					 lay.headerBlock.right, titleTop + ScaleView(32) + ScaleView(4) + ScaleView(20) };
+	std::wstring subText = L"ポート " + Widen(g_Port) + L" で待ち受け中";
+	DrawSingleLine(drawDc, FontPx(13, FW_NORMAL), COL_SECONDARY, subText, subRect, DT_LEFT);
+
+	// ---- 統計カード(右寄せ) ----
+	{
+		const int cardPadH = ScaleView(20);
+		const int cardPadV = ScaleView(8);
+		const int labelGap = ScaleView(4);
+		const int radius = ScaleView(8);
+		HFONT labelFont = FontPx(12, FW_NORMAL);
+		HFONT valueFont = FontPx(22, FW_BOLD);
+
+		struct StatCard { std::wstring label; std::wstring value; RECT rect; };
+		StatCard cards[2];
+		cards[0].label = L"接続";
+		cards[0].value = std::to_wstring(static_cast<long long>(s_rows.size()));
+		cards[1].label = L"使用中チューナー";
+		cards[1].value = std::to_wstring(static_cast<long long>(s_tunerUsed)) + L" / " +
+						 std::to_wstring(static_cast<long long>(s_tunerTotal));
+		const int cardHeight = cardPadV * 2 + ScaleView(18) + labelGap + ScaleView(28);
+		const int cardTop = lay.headerBlock.top;
+		int x = lay.headerBlock.right;
+		for (int i = 1; i >= 0; i--)
 		{
-			wchar_t old[MAX_PATH] = { 0 };
-			LVITEMW item = {};
-			item.iSubItem = j;
-			item.pszText = old;
-			item.cchTextMax = MAX_PATH;
-			::SendMessageW(s_hList, LVM_GETITEMTEXTW, i, (LPARAM)&item);
-			if (rows[i].cell[j] != old)
+			SIZE lw = MeasureText(drawDc, labelFont, cards[i].label);
+			SIZE vw = MeasureText(drawDc, valueFont, cards[i].value);
+			int w = MaxI(lw.cx, vw.cx) + cardPadH * 2;
+			if (w < 1)
+				w = 1;
+			x -= w;
+			cards[i].rect = { x, cardTop, x + w, cardTop + cardHeight };
+			x -= ScaleView(8);	// カード間の間隔
+		}
+		for (int i = 0; i < 2; i++)
+		{
+			RECT rc = cards[i].rect;
+			if (graphics != NULL)
+				DrawCard(drawDc, graphics, rc, radius, COL_WHITE, COL_CARD_BORDER);
+			else
+				DrawCardGdi(drawDc, rc, COL_WHITE, COL_CARD_BORDER);
+			int ty = rc.top + cardPadV;
+			RECT labelRect = { rc.left + cardPadH, ty, rc.right - cardPadH, ty + ScaleView(18) };
+			DrawSingleLine(drawDc, labelFont, COL_SECONDARY, cards[i].label, labelRect, DT_LEFT);
+			ty += ScaleView(18) + labelGap;
+			RECT valueRect = { rc.left + cardPadH, ty, rc.right - cardPadH, ty + ScaleView(28) };
+			DrawSingleLine(drawDc, valueFont, COL_TEXT, cards[i].value, valueRect, DT_LEFT);
+		}
+	}
+
+	// ---- テーブルカード ----
+	if (lay.tableCard.right > lay.tableCard.left && lay.tableCard.bottom > lay.tableCard.top)
+	{
+		if (graphics != NULL)
+			DrawCard(drawDc, graphics, lay.tableCard, ScaleView(8), COL_WHITE, COL_CARD_BORDER);
+		else
+			DrawCardGdi(drawDc, lay.tableCard, COL_WHITE, COL_CARD_BORDER);
+
+		// ヘッダー行
+		HFONT headerFont = FontPx(12, FW_NORMAL);
+		for (int i = 0; i < COLUMN_COUNT; i++)
+		{
+			if (lay.colW[i] <= 0)
+				continue;
+			RECT rc = { lay.colX[i], lay.tableHeader.top, lay.colX[i] + lay.colW[i], lay.tableHeader.bottom };
+						DrawSingleLine(drawDc, headerFont, COL_SECONDARY, COLUMN_TITLES[i], rc, DT_LEFT);
+		}
+		// ヘッダー下の区切り線
+		if (lay.tableHeader.bottom > lay.tableHeader.top)
+		{
+			HPEN pen = ::CreatePen(PS_SOLID, 1, COL_CARD_BORDER);
+			HPEN oldPen = static_cast<HPEN>(::SelectObject(drawDc, pen));
+			::MoveToEx(drawDc, lay.tableCard.left, lay.tableHeader.bottom - 1, NULL);
+			::LineTo(drawDc, lay.tableCard.right - 1, lay.tableHeader.bottom - 1);
+			::SelectObject(drawDc, oldPen);
+			::DeleteObject(pen);
+		}
+
+		// ---- 行 ----
+		if (lay.rowsArea.bottom > lay.rowsArea.top && lay.rowHeight > 0)
+		{
+			if (s_rows.empty())
 			{
-				item.pszText = const_cast<wchar_t *>(rows[i].cell[j].c_str());
-				::SendMessageW(s_hList, LVM_SETITEMTEXTW, i, (LPARAM)&item);
+				RECT rc = lay.rowsArea;
+				DrawSingleLine(drawDc, FontPx(13, FW_NORMAL), COL_SECONDARY,
+					L"接続中のクライアントはありません", rc, DT_CENTER);
+			}
+			else
+			{
+				HRGN clip = ::CreateRectRgn(lay.rowsArea.left, lay.rowsArea.top,
+											lay.rowsArea.right, lay.rowsArea.bottom);
+				if (clip != NULL)
+					::SelectClipRgn(drawDc, clip);
+				const int firstIndex = s_scrollPos / lay.rowHeight;
+				int rowTop = lay.rowsArea.top - (s_scrollPos % lay.rowHeight);
+				for (int idx = firstIndex; idx < static_cast<int>(s_rows.size()) && rowTop < lay.rowsArea.bottom; idx++, rowTop += lay.rowHeight)
+				{
+					const RowData &row = s_rows[idx];
+					if (rowTop + lay.rowHeight <= lay.rowsArea.top)
+						continue;
+					// ホバー背景
+					if (idx == s_hoverRow)
+					{
+						RECT hover = { lay.tableCard.left, rowTop, lay.tableCard.right, rowTop + lay.rowHeight };
+						HBRUSH brush = ::CreateSolidBrush(COL_HOVER);
+						::FillRect(drawDc, &hover, brush);
+						::DeleteObject(brush);
+					}
+					// 区切り線(行の下端)
+					HPEN pen = ::CreatePen(PS_SOLID, 1, COL_SEPARATOR);
+					HPEN oldPen = static_cast<HPEN>(::SelectObject(drawDc, pen));
+					::MoveToEx(drawDc, lay.tableCard.left, rowTop + lay.rowHeight - 1, NULL);
+					::LineTo(drawDc, lay.tableCard.right - 1, rowTop + lay.rowHeight - 1);
+					::SelectObject(drawDc, oldPen);
+					::DeleteObject(pen);
+
+					// クライアント: ホスト名(14px medium) over アドレス:ポート(12px)
+					{
+						const int line1H = ScaleView(20);
+						const int line2H = ScaleView(16);
+						const int totalH = line1H + line2H;
+						const int cellTop = rowTop + MaxI(0, (lay.rowHeight - totalH) / 2);
+						RECT r1 = { lay.colX[0], cellTop, lay.colX[0] + lay.colW[0], cellTop + line1H };
+						DrawSingleLine(drawDc, FontPx(14, FW_SEMIBOLD), COL_TEXT, row.host, r1, DT_LEFT);
+						RECT r2 = { lay.colX[0], cellTop + line1H, lay.colX[0] + lay.colW[0], cellTop + totalH };
+						DrawSingleLine(drawDc, FontPx(12, FW_NORMAL), COL_SECONDARY, row.address, r2, DT_LEFT);
+					}
+					// グループ
+					if (lay.colW[1] > 0)
+					{
+						RECT rc = { lay.colX[1], rowTop, lay.colX[1] + lay.colW[1], rowTop + lay.rowHeight };
+						DrawSingleLine(drawDc, FontPx(14, FW_NORMAL), COL_TEXT, row.group, rc, DT_LEFT);
+					}
+					// チャンネル
+					if (lay.colW[2] > 0)
+					{
+						RECT rc = { lay.colX[2], rowTop, lay.colX[2] + lay.colW[2], rowTop + lay.rowHeight };
+						if (row.tuned)
+							DrawSingleLine(drawDc, FontPx(14, FW_BOLD), COL_TEXT, row.channel, rc, DT_LEFT);
+						else
+							DrawSingleLine(drawDc, FontPx(14, FW_NORMAL), COL_SECONDARY, row.channel, rc, DT_LEFT);
+					}
+					// Space / Ch
+					if (lay.colW[3] > 0)
+					{
+						RECT rc = { lay.colX[3], rowTop, lay.colX[3] + lay.colW[3], rowTop + lay.rowHeight };
+						DrawSingleLine(drawDc, FontPx(14, FW_NORMAL),
+							row.tuned ? COL_TEXT : COL_SECONDARY, row.spaceCh, rc, DT_LEFT);
+					}
+					// 優先度: 数値 or 「排他」ピル
+					if (lay.colW[4] > 0)
+					{
+						if (row.exclusive)
+						{
+							HFONT pillFont = FontPx(12, FW_BOLD);
+							SIZE ts = MeasureText(drawDc, pillFont, L"排他");
+							const int pillH = ScaleView(22);
+							const int pillW = ts.cx + ScaleView(16);
+							RECT pill = { lay.colX[4],
+										  rowTop + MaxI(0, (lay.rowHeight - pillH) / 2),
+										  lay.colX[4] + pillW, rowTop + MaxI(0, (lay.rowHeight - pillH) / 2) + pillH };
+							if (graphics != NULL)
+							{
+								Gdiplus::GraphicsPath *path = MakeRoundRectPath(pill, pillH / 2);
+								Gdiplus::SolidBrush brush(ColorFromCOLORREF(COL_PILL_BG));
+								graphics->FillPath(&brush, path);
+								delete path;
+								graphics->Flush(Gdiplus::FlushIntentionSync);
+							}
+							else
+							{
+								HBRUSH brush = ::CreateSolidBrush(COL_PILL_BG);
+								::FillRect(drawDc, &pill, brush);
+								::DeleteObject(brush);
+							}
+							DrawSingleLine(drawDc, pillFont, COL_PILL_TEXT, L"排他", pill, DT_CENTER);
+						}
+						else
+						{
+							RECT rc = { lay.colX[4], rowTop, lay.colX[4] + lay.colW[4], rowTop + lay.rowHeight };
+							DrawSingleLine(drawDc, FontPx(14, FW_NORMAL), COL_TEXT,
+								std::to_wstring(row.priority), rc, DT_LEFT);
+						}
+					}
+					// BonDriver(ファイル名のみ、13px、#444444)
+					if (lay.colW[5] > 0)
+					{
+						RECT rc = { lay.colX[5], rowTop, lay.colX[5] + lay.colW[5], rowTop + lay.rowHeight };
+						DrawSingleLine(drawDc, FontPx(13, FW_NORMAL), COL_DRIVER, row.driver, rc, DT_LEFT);
+					}
+				}
+				if (clip != NULL)
+				{
+					::SelectClipRgn(drawDc, NULL);
+					::DeleteObject(clip);
+				}
 			}
 		}
 	}
 
-	std::wstring title = std::wstring(g_szAppName) + L" - 接続 " + std::to_wstring(count) + L" 件";
-	wchar_t current[MAX_PATH + 32] = { 0 };
-	::GetWindowTextW(hWnd, current, MAX_PATH + 32);
-	if (title != current)
-		::SetWindowTextW(hWnd, title.c_str());
+	if (graphics != NULL)
+		delete graphics;
+	if (memDc != NULL && memBmp != NULL)
+	{
+		::BitBlt(hDc, 0, 0, client.right - client.left, client.bottom - client.top, memDc, 0, 0, SRCCOPY);
+		::SelectObject(memDc, oldBmp);
+		::DeleteObject(memBmp);
+		::DeleteDC(memDc);
+	}
+	else if (memDc != NULL)
+		::DeleteDC(memDc);
 }
 
-static int Scale(HWND hWnd, int value)
+// ---------------------------------------------------------------------------
+// ビューのウィンドウプロシージャ
+// ---------------------------------------------------------------------------
+static LRESULT CALLBACK ViewWndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam)
 {
-	HDC hDc = ::GetDC(hWnd);
-	const int dpi = ::GetDeviceCaps(hDc, LOGPIXELSX);
-	::ReleaseDC(hWnd, hDc);
-	return ::MulDiv(value, dpi, 96);
+	switch (msg)
+	{
+	case WM_ERASEBKGND:
+		return 1;
+	case WM_PAINT:
+	{
+		PAINTSTRUCT ps;
+		if (::BeginPaint(hWnd, &ps))
+		{
+			PaintView(hWnd, ps.hdc);
+			::EndPaint(hWnd, &ps);
+		}
+		return 0;
+	}
+	case WM_SIZE:
+		if (wParam != SIZE_MINIMIZED)
+		{
+			UpdateScrollInfo();
+			::InvalidateRect(hWnd, NULL, FALSE);
+		}
+		return 0;
+	case WM_VSCROLL:
+	{
+		RECT client = { 0, 0, 0, 0 };
+		::GetClientRect(hWnd, &client);
+		Layout lay;
+		ComputeLayout(client, lay);
+		if (lay.rowsArea.bottom <= lay.rowsArea.top || lay.rowHeight <= 0)
+			break;
+		const int viewportH = lay.rowsArea.bottom - lay.rowsArea.top;
+		int newPos = s_scrollPos;
+		switch (LOWORD(wParam))
+		{
+		case SB_LINEUP: newPos -= lay.rowHeight; break;
+		case SB_LINEDOWN: newPos += lay.rowHeight; break;
+		case SB_PAGEUP: newPos -= viewportH; break;
+		case SB_PAGEDOWN: newPos += viewportH; break;
+		case SB_THUMBTRACK:
+		case SB_THUMBPOSITION:
+		{
+			SCROLLINFO si = {};
+			si.cbSize = sizeof(si);
+			si.fMask = SIF_TRACKPOS;
+			if (::GetScrollInfo(hWnd, SB_VERT, &si))
+				newPos = si.nTrackPos;
+			break;
+		}
+		case SB_TOP: newPos = 0; break;
+		case SB_BOTTOM: newPos = RowsContentHeight(lay); break;
+		default: break;
+		}
+		ScrollTo(newPos);
+		return 0;
+	}
+	case WM_MOUSEWHEEL:
+	{
+		RECT client = { 0, 0, 0, 0 };
+		::GetClientRect(hWnd, &client);
+		Layout lay;
+		ComputeLayout(client, lay);
+		if (lay.rowsArea.bottom <= lay.rowsArea.top || lay.rowHeight <= 0)
+			break;
+		const int delta = static_cast<short>(HIWORD(wParam));
+		// 1 ノッチ(120)あたり 3 行分ずらす
+		const int pixels = static_cast<int>(std::round(
+			-(static_cast<double>(delta) / static_cast<double>(WHEEL_DELTA)) * 3.0 * lay.rowHeight));
+		ScrollTo(s_scrollPos + pixels);
+		return 0;
+	}
+	case WM_LBUTTONDOWN:
+		::SetFocus(hWnd);
+		return 0;
+	case WM_MOUSEMOVE:
+	{
+		const int mx = static_cast<short>(LOWORD(lParam));
+		const int my = static_cast<short>(HIWORD(lParam));
+		// 次の WM_MOUSELEAVE を受け取る準備をする
+		TRACKMOUSEEVENT tme = {};
+		tme.cbSize = sizeof(tme);
+		tme.dwFlags = TME_LEAVE;
+		tme.hwndTrack = hWnd;
+		::TrackMouseEvent(&tme);
+		RECT client = { 0, 0, 0, 0 };
+		::GetClientRect(hWnd, &client);
+		Layout lay;
+		ComputeLayout(client, lay);
+		int hover = -1;
+		if (lay.rowsArea.bottom > lay.rowsArea.top && lay.rowHeight > 0 &&
+			my >= lay.rowsArea.top && my < lay.rowsArea.bottom)
+		{
+			hover = (s_scrollPos + (my - lay.rowsArea.top)) / lay.rowHeight;
+			if (hover >= static_cast<int>(s_rows.size()))
+				hover = -1;
+		}
+		if (hover != s_hoverRow)
+		{
+			s_hoverRow = hover;
+			::InvalidateRect(hWnd, NULL, FALSE);
+		}
+		return 0;
+	}
+	case WM_MOUSELEAVE:
+		if (s_hoverRow != -1)
+		{
+			s_hoverRow = -1;
+			::InvalidateRect(hWnd, NULL, FALSE);
+		}
+		return 0;
+	default:
+		break;
+	}
+	return ::DefWindowProcW(hWnd, msg, wParam, lParam);
 }
+
+// ---------------------------------------------------------------------------
+// 公開インターフェース(BonDriverProxyEx.cpp の WndProc から呼ばれる)
+// ---------------------------------------------------------------------------
+static void Refresh(HWND hWnd);
 
 static void Create(HWND hWnd, HINSTANCE hInstance)
 {
-	INITCOMMONCONTROLSEX icc = { sizeof(icc), ICC_LISTVIEW_CLASSES };
-	::InitCommonControlsEx(&icc);
+	s_hParent = hWnd;
+	s_hInstance = hInstance;
 
-	s_hList = ::CreateWindowExW(0, WC_LISTVIEWW, L"", WS_CHILD | WS_VISIBLE | LVS_REPORT | LVS_SINGLESEL | LVS_NOSORTHEADER,
-		0, 0, 0, 0, hWnd, NULL, hInstance, NULL);
-	ListView_SetExtendedListViewStyle(s_hList, LVS_EX_FULLROWSELECT | LVS_EX_DOUBLEBUFFER | LVS_EX_LABELTIP);
-	::SetWindowTheme(s_hList, L"Explorer", NULL);
-
-	// システムのUIフォントを使う
+	// システムの UI フォントを使う
 	NONCLIENTMETRICSW ncm = {};
 	ncm.cbSize = sizeof(ncm);
-	if (::SystemParametersInfoW(SPI_GETNONCLIENTMETRICS, sizeof(ncm), &ncm, 0))
-		s_hFont = ::CreateFontIndirectW(&ncm.lfMessageFont);
-	if (s_hFont)
-		::SendMessageW(s_hList, WM_SETFONT, (WPARAM)s_hFont, TRUE);
-
-	for (int i = 0; i < COLUMN_COUNT; i++)
+	if (::SystemParametersInfoW(SPI_GETNONCLIENTMETRICS, sizeof(ncm), &ncm, 0) && ncm.lfMessageFont.lfFaceName[0] != L'\0')
 	{
-		LVCOLUMNW col = {};
-		col.mask = LVCF_TEXT | LVCF_WIDTH | LVCF_FMT;
-		col.pszText = const_cast<wchar_t *>(COLUMNS[i].title);
-		col.cx = Scale(hWnd, COLUMNS[i].width);
-		col.fmt = COLUMNS[i].align;
-		::SendMessageW(s_hList, LVM_INSERTCOLUMNW, i, (LPARAM)&col);
+		::lstrcpynW(s_faceName, ncm.lfMessageFont.lfFaceName, LF_FACESIZE);
+		s_faceNameValid = TRUE;
 	}
 
-	::SetWindowPos(hWnd, NULL, 0, 0, Scale(hWnd, 990), Scale(hWnd, 320), SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+	Gdiplus::GdiplusStartupInput startupInput;
+	if (Gdiplus::GdiplusStartup(&s_gdiplusToken, &startupInput, NULL) == Gdiplus::Ok)
+		s_gdiplusReady = TRUE;
+
+	if (!s_classRegistered)
+	{
+		WNDCLASSEXW wc = {};
+		wc.cbSize = sizeof(wc);
+		wc.style = 0;
+		wc.lpfnWndProc = ViewWndProc;
+		wc.hInstance = hInstance;
+		wc.hCursor = ::LoadCursorW(NULL, IDC_ARROW);
+		wc.hbrBackground = NULL;
+		wc.lpszClassName = VIEW_CLASS_NAME;
+		if (::RegisterClassExW(&wc) != 0)
+			s_classRegistered = TRUE;
+	}
+
+	if (s_classRegistered && s_hView == NULL)
+	{
+		s_hView = ::CreateWindowExW(0, VIEW_CLASS_NAME, L"",
+			WS_CHILD | WS_VISIBLE | WS_VSCROLL, 0, 0, 0, 0, hWnd, NULL, hInstance, NULL);
+	}
+	if (s_hView != NULL)
+	{
+		RECT parentRect = { 0, 0, 0, 0 };
+		::GetClientRect(hWnd, &parentRect);
+		::MoveWindow(s_hView, 0, 0, parentRect.right - parentRect.left, parentRect.bottom - parentRect.top, TRUE);
+	}
+
+	// 初期ウィンドウサイズ(論理ピクセル)
+	::SetWindowPos(hWnd, NULL, 0, 0, Scale(hWnd, 1000), Scale(hWnd, 600),
+		SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
 	::SetTimer(hWnd, TIMER_ID, 1000, NULL);
+	Refresh(hWnd);
 }
 
 static void Destroy(HWND hWnd)
 {
 	::KillTimer(hWnd, TIMER_ID);
-	if (s_hFont)
-		::DeleteObject(s_hFont);
-	s_hFont = NULL;
-	s_hList = NULL;
+	if (s_hView != NULL && ::IsWindow(s_hView))
+		::DestroyWindow(s_hView);
+	s_hView = NULL;
+	s_hParent = NULL;
+	s_rows.clear();
+	s_scrollPos = 0;
+	s_hoverRow = -1;
+	for (auto &kv : s_fonts)
+		::DeleteObject(kv.second);
+	s_fonts.clear();
+	if (s_classRegistered)
+	{
+		::UnregisterClassW(VIEW_CLASS_NAME, s_hInstance);
+		s_classRegistered = FALSE;
+	}
+	if (s_gdiplusReady)
+	{
+		Gdiplus::GdiplusShutdown(s_gdiplusToken);
+		s_gdiplusReady = FALSE;
+		s_gdiplusToken = 0;
+	}
+}
+
+// 1秒ごとの WM_TIMER / WM_PAINT から呼ばれる。データが変わった時だけ再描画する
+static void Refresh(HWND hWnd)
+{
+	if (s_hView == NULL || !::IsWindow(s_hView) || !::IsWindowVisible(hWnd))
+		return;
+	int tunerUsed = 0;
+	int tunerTotal = 0;
+	std::vector<RowData> rows = Collect(tunerUsed, tunerTotal);
+
+	std::wstring title = std::wstring(g_szAppName) + L" - 接続 " +
+		std::to_wstring(static_cast<long long>(rows.size())) + L" 件";
+	wchar_t current[MAX_PATH + 32] = { 0 };
+	::GetWindowTextW(hWnd, current, MAX_PATH + 32);
+	if (title != current)
+		::SetWindowTextW(hWnd, title.c_str());
+
+	bool changed = (tunerUsed != s_tunerUsed) || (tunerTotal != s_tunerTotal) ||
+		(rows.size() != s_rows.size());
+	if (!changed)
+	{
+		for (size_t i = 0; i < rows.size(); i++)
+		{
+			if (!(rows[i] == s_rows[i]))
+			{
+				changed = true;
+				break;
+			}
+		}
+	}
+	if (!changed)
+		return;
+	s_rows = rows;
+	s_tunerUsed = tunerUsed;
+	s_tunerTotal = tunerTotal;
+	if (s_hoverRow >= static_cast<int>(s_rows.size()))
+		s_hoverRow = -1;
+	UpdateScrollInfo();	// 行が減った場合にスクロール位置をクランプする
+	::InvalidateRect(s_hView, NULL, FALSE);
 }
 
 static void Resize(int cx, int cy)
 {
-	if (s_hList)
-		::MoveWindow(s_hList, 0, 0, cx, cy, TRUE);
+	if (s_hView != NULL && ::IsWindow(s_hView))
+	{
+		::MoveWindow(s_hView, 0, 0, cx, cy, TRUE);
+		UpdateScrollInfo();
+	}
 }
 
-// クライアントがいない場合の表示
-static BOOL OnNotify(LPARAM lParam)
+// 旧 ListView 用。不要になったが WndProc から呼ばれるので残す
+static BOOL OnNotify(LPARAM /*lParam*/)
 {
-	NMHDR *hdr = reinterpret_cast<NMHDR *>(lParam);
-	if (hdr->hwndFrom != s_hList || hdr->code != LVN_GETEMPTYMARKUP)
-		return FALSE;
-	NMLVEMPTYMARKUP *markup = reinterpret_cast<NMLVEMPTYMARKUP *>(lParam);
-	markup->dwFlags = EMF_CENTERED;
-	::lstrcpynW(markup->szMarkup, L"接続中のクライアントはありません", L_MAX_URL_LENGTH);
-	return TRUE;
+	return FALSE;
 }
 
 }	// namespace MainView
+
+#pragma pop_macro("new")
