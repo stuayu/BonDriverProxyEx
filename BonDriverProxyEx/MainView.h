@@ -389,7 +389,7 @@ static int RowsContentHeight(const Layout &lay)
 // ---------------------------------------------------------------------------
 static Gdiplus::Color ColorFromCOLORREF(COLORREF c)
 {
-	return Gdiplus::Color(::GetRValue(c), ::GetGValue(c), ::GetBValue(c));
+	return Gdiplus::Color(GetRValue(c), GetGValue(c), GetBValue(c));
 }
 
 static Gdiplus::GraphicsPath *MakeRoundRectPath(const RECT &rc, int radius)
