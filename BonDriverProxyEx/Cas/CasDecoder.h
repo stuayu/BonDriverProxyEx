@@ -4,6 +4,7 @@
 #include <utility>
 #include <vector>
 #include "B1Decoder.h"
+#include "scard_shim.h"
 
 extern "C" void set_b1_card_reader_name(const wchar_t *name);
 
