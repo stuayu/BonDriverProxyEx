@@ -165,6 +165,9 @@ static std::wstring DriverBaseName(const std::wstring &driver)
 		if (::_wcsicmp(base.c_str() + dot, L".dll") == 0)
 			base = base.substr(0, dot);
 	}
+	// 列見出しが BonDriver なので、共通の接頭辞は省く
+	if (base.size() > 10 && ::_wcsnicmp(base.c_str(), L"BonDriver_", 10) == 0)
+		base = base.substr(10);
 	return base.empty() ? L"-" : base;
 }
 
@@ -282,9 +285,9 @@ static void DrawSingleLine(HDC hDc, HFONT hFont, COLORREF color, const std::wstr
 static const wchar_t *COLUMN_TITLES[] = {
 	L"クライアント", L"グループ", L"チャンネル", L"Space / Ch", L"優先度", L"BonDriver",
 };
-static const double COLUMN_WEIGHTS[] = { 1.5, 0.7, 1.3, 0.8, 0.7, 1.5 };
+static const double COLUMN_WEIGHTS[] = { 1.5, 0.6, 1.5, 0.7, 0.5, 2.2 };
 static const int COLUMN_COUNT = sizeof(COLUMN_TITLES) / sizeof(COLUMN_TITLES[0]);
-static const double COLUMN_WEIGHT_SUM = 6.0;
+static const double COLUMN_WEIGHT_SUM = 7.0;
 
 struct Layout {
 	RECT client = { 0, 0, 0, 0 };
