@@ -28,7 +28,8 @@ jobs:
       - name: Checkout libaribb25
         uses: actions/checkout@v4
         with:
-          repository: tkmsst/libaribb25
+          repository: tsukumijima/libaribb25
+          ref: 0676da1cb1e43792555e127a6c062363af7d35c7
           path: ./libaribb25
 
       # B61Decoder は private リポジトリのため、_DLL 構成だけ checkout して

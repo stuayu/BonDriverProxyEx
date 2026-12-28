@@ -81,6 +81,9 @@ static int Init(HMODULE hModule)
 			const int n = GetPrivateProfileIntA("OPTION", "MULTI2ROUND", 4, szIniPath);
 			B25Decoder::multi2_round = (n > 0) ? n : 4;
 		}
+#ifndef USE_B25_DECODER_DLL
+		cCasDecoder::LoadSettings(szIniPath);
+#endif // USE_B25_DECODER_DLL
 	}
 
 	{

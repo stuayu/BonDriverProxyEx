@@ -516,7 +516,11 @@
   <ItemGroup>
     <ClCompile Include="aribb25\arib_std_b25.c" />
     <ClCompile Include="aribb25\B25Decoder.cpp" />
-    <ClCompile Include="aribb25\b_cas_card.c" />
+    <ClCompile Include="aribb25\multi2_simd.c" />
+    <ClCompile Include="Cas\b25_cas_card.c" />
+    <ClCompile Include="Cas\b1_cas_card.c" />
+    <ClCompile Include="Cas\scard_shim.c" />
+    <ClCompile Include="Cas\B1Decoder.cpp" />
     <ClCompile Include="aribb25\multi2.c" />
     <ClCompile Include="aribb25\ts_section_parser.c" />
     <ClCompile Include="BonDriverProxyEx.cpp" />
