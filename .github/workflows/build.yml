@@ -65,12 +65,12 @@ jobs:
       - name: File Copy
         run: |
           cd BonDriverProxyEx
-          mkdir Build
-          copy -R ./${{ matrix.platform }}/${{ matrix.configuration }} ./Build
           if ('${{ matrix.configuration }}' -like '*DLL*') {
             $b61BuildType = if ('${{ matrix.configuration }}' -like 'Debug*') { 'Debug' } else { 'Release' }
-            copy ..\\B61Decoder\\build\\$b61BuildType\\B61Decoder.dll ./Build
+            copy ..\\B61Decoder\\build\\$b61BuildType\\B61Decoder.dll ./${{ matrix.platform }}/${{ matrix.configuration }}/
           }
+          mkdir Build
+          copy -R ./${{ matrix.platform }}/${{ matrix.configuration }} ./Build
           copy BonDriver_Proxy_Sample.ini ./Build
           copy BonDriverProxyEx_Sample.ini ./Build
           copy LICENSE.txt ./Build
