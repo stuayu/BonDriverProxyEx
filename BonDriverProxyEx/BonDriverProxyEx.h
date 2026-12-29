@@ -97,6 +97,10 @@ struct stTsReaderArg {
 	B61DecoderAdapter b61;
 	BOOL bB61Enable;
 #endif // USE_B61_DECODER_DLL
+	std::atomic<float> fLastSignalLevel;	// 最新の信号値 (TsReader が 1 秒ごとに更新)
+	std::atomic<float> fRxMbps;			// 受信レート (Mbps、1 秒窓)
+	std::atomic<DWORD> dwRxBytesWindow;		// 1 秒窓の受信バイト数
+	std::atomic<DWORD> dwDiscardCount;		// デコード後に破棄した回数
 	stTsReaderArg()
 		: pIBon(NULL)
 		, StopTsRead(FALSE)
@@ -111,6 +115,10 @@ struct stTsReaderArg {
 		, b61()
 		, bB61Enable(FALSE)
 #endif // USE_B61_DECODER_DLL
+		, fLastSignalLevel(0)
+		, fRxMbps(0)
+		, dwRxBytesWindow(0)
+		, dwDiscardCount(0)
 	{
 	};
 
@@ -142,6 +150,8 @@ public:
 	BYTE m_bChannelLock;
 	char *m_strBonDriver;
 	LPCTSTR m_channelName;
+	stTsReaderArg *m_pTsReaderArg;
+	std::atomic<DWORD> dwSendDrop;		// send() 失敗で破棄したパケット数
 #ifdef HAVE_UI
 private:
 #endif
@@ -153,7 +163,6 @@ private:
 	cEvent m_Error;
 	BOOL m_bTunerOpen;
 	HANDLE m_hTsRead;
-	stTsReaderArg *m_pTsReaderArg;
 	cPacketFifo m_fifoSend;
 	cPacketFifo m_fifoRecv;
 

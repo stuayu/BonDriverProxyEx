@@ -352,6 +352,7 @@ cProxyServerEx::cProxyServerEx() : m_Error(TRUE, FALSE)
 	m_bChannelLock = 0;
 	m_hTsRead = NULL;
 	m_pTsReaderArg = NULL;
+	dwSendDrop = 0;
 	m_dwSpace = m_dwChannel = 0x7fffffff; // INT_MAX
 	m_pDriversMapKey = m_strBonDriver = NULL;
 	m_iDriverNo = -1;
@@ -1178,7 +1179,16 @@ DWORD cProxyServerEx::Process()
 						port = 0;
 					}
 					std::vector<stDriver> &vstDriver = DriversMap.at(pInstance->m_pDriversMapKey);
-					len = ::wsprintfA(buf, "%02d: [%s]:[%d]\r\n     [%s][%s] / space[%u] ch[%u] / Lock[%d]\n", num, addr, port, pInstance->m_pDriversMapKey, pInstance->m_strBonDriver, pInstance->m_dwSpace, pInstance->m_dwChannel, pInstance->m_bChannelLock);
+					{
+						float fSig = 0, fMbps = 0;
+						DWORD dwDrop = pInstance->dwSendDrop, dwDiscard = 0;
+						if (pInstance->m_pTsReaderArg) {
+							fSig = pInstance->m_pTsReaderArg->fLastSignalLevel;
+							fMbps = pInstance->m_pTsReaderArg->fRxMbps;
+							dwDiscard = pInstance->m_pTsReaderArg->dwDiscardCount;
+						}
+						len = ::wsprintfA(buf, "%02d: [%s]:[%d]\r\n     [%s][%s] / space[%u] ch[%u] / Lock[%d] / Signal[%.1f] / Rx[%.2f Mbps] / SendDrop[%u] / Discard[%u]\n", num, addr, port, pInstance->m_pDriversMapKey, pInstance->m_strBonDriver, pInstance->m_dwSpace, pInstance->m_dwChannel, pInstance->m_bChannelLock, fSig, fMbps, dwDrop, dwDiscard);
+					}
 					if ((size_t)len >= left)
 					{
 						left += size;
@@ -1441,6 +1451,7 @@ DWORD WINAPI cProxyServerEx::Sender(LPVOID pv)
 				int len = ::send(pProxy->m_s, p, left, 0);
 				if (len <= 0)
 				{
+					pProxy->dwSendDrop++;
 					pProxy->m_Error.Set();
 					break;
 				}
@@ -1520,6 +1531,15 @@ DWORD WINAPI cProxyServerEx::TsReader(LPVOID pv)
 				{
 					fSignalLevel = 0;
 				}
+				pArg->fLastSignalLevel = fSignalLevel;
+				// 1 秒窓の受信レートを Mbps に換算してから窓をリセット
+				{
+					DWORD elapsed = now - before;
+					DWORD rxBytes = pArg->dwRxBytesWindow.exchange(0);
+					pArg->fRxMbps = (elapsed > 0)
+						? (float)((double)rxBytes * 8.0 * 1000.0 / elapsed / 1000000.0)
+						: 0.0f;
+				}
 				before = now;
 				ChannelChanged = FALSE;
 			}
@@ -1527,6 +1547,7 @@ DWORD WINAPI cProxyServerEx::TsReader(LPVOID pv)
 			{
 				if (!pIBon->GetTsStream(&pBuf, &dwSize, &dwRemain) || (dwSize == 0))
 					goto next_locked;
+				pArg->dwRxBytesWindow += dwSize;
 				if (dwSize > MaxPacketSize)
 				{
 					dwSize = 0;
@@ -1535,15 +1556,19 @@ DWORD WINAPI cProxyServerEx::TsReader(LPVOID pv)
 				if (pArg->IsB25Enabled())
 				{
 					pArg->b25.decode(pBuf, dwSize, &pBuf, &dwSize);
-					if (dwSize == 0 || dwSize > MaxPacketSize)
+					if (dwSize == 0 || dwSize > MaxPacketSize) {
+						pArg->dwDiscardCount++;
 						goto next_locked;
+					}
 				}
 #ifdef USE_B61_DECODER_DLL
 				if (pArg->IsB61Enabled())
 				{
 					pArg->b61.decode(pBuf, dwSize, &pBuf, &dwSize);
-					if (dwSize == 0 || dwSize > MaxPacketSize)
+					if (dwSize == 0 || dwSize > MaxPacketSize) {
+						pArg->dwDiscardCount++;
 						goto next_locked;
+					}
 				}
 #endif // USE_B61_DECODER_DLL
 				if ((pos + dwSize) <= TsPacketBufSize) // <= に変更（==で境界）

@@ -131,6 +131,11 @@ struct Client {
 	std::wstring group, channel, driver;
 	DWORD dwSpace, dwChannel;
 	BYTE bChannelLock;
+	bool hasStream;				// TsReader が動いているか
+	float fSignal;				// 最新の信号値
+	float fRxMbps;				// 受信レート (Mbps)
+	DWORD dwSendDrop;			// send() 失敗で破棄したパケット数
+	DWORD dwDiscard;			// デコード後に破棄した回数
 };
 
 // 表示用の行。ロックの外で作る
@@ -144,11 +149,17 @@ struct RowData {
 	bool tuned;
 	bool exclusive;			// 優先度 0xff
 	int priority;			// exclusive のときは使わない
+	std::wstring signal;	// "%.1f dB" または "-"
+	std::wstring rxMbps;	// "%.2f Mbps" または "-"
+	DWORD sendDrop;			// 送信ドロップ数
+	DWORD discard;			// 内部破棄回数
 	bool operator==(const RowData &o) const
 	{
 		return host == o.host && address == o.address && group == o.group &&
 			channel == o.channel && spaceCh == o.spaceCh && driver == o.driver &&
-			tuned == o.tuned && exclusive == o.exclusive && priority == o.priority;
+			tuned == o.tuned && exclusive == o.exclusive && priority == o.priority &&
+			signal == o.signal && rxMbps == o.rxMbps &&
+			sendDrop == o.sendDrop && discard == o.discard;
 	}
 };
 
@@ -187,6 +198,13 @@ static std::vector<RowData> Collect(int &tunerUsed, int &tunerTotal)
 		c.dwSpace = pInstance->m_dwSpace;
 		c.dwChannel = pInstance->m_dwChannel;
 		c.bChannelLock = pInstance->m_bChannelLock;
+		c.hasStream = (pInstance->m_pTsReaderArg != NULL);
+		c.fSignal = 0; c.fRxMbps = 0; c.dwSendDrop = pInstance->dwSendDrop; c.dwDiscard = 0;
+		if (c.hasStream) {
+			c.fSignal = pInstance->m_pTsReaderArg->fLastSignalLevel;
+			c.fRxMbps = pInstance->m_pTsReaderArg->fRxMbps;
+			c.dwDiscard = pInstance->m_pTsReaderArg->dwDiscardCount;
+		}
 		clients.push_back(c);
 	}
 	for (auto &kv : DriversMap)
@@ -213,6 +231,18 @@ static std::vector<RowData> Collect(int &tunerUsed, int &tunerTotal)
 		r.exclusive = (c.bChannelLock == 0xff);
 		r.priority = static_cast<int>(c.bChannelLock);
 		r.driver = DriverBaseName(c.driver);
+		if (c.hasStream) {
+			wchar_t numbuf[64];
+			::_snwprintf_s(numbuf, _countof(numbuf), _TRUNCATE, L"%.1f dB", c.fSignal);
+			r.signal = numbuf;
+			::_snwprintf_s(numbuf, _countof(numbuf), _TRUNCATE, L"%.2f Mbps", c.fRxMbps);
+			r.rxMbps = numbuf;
+		} else {
+			r.signal = L"-";
+			r.rxMbps = L"-";
+		}
+		r.sendDrop = c.dwSendDrop;
+		r.discard = c.dwDiscard;
 		rows.push_back(r);
 	}
 	return rows;
@@ -284,10 +314,11 @@ static void DrawSingleLine(HDC hDc, HFONT hFont, COLORREF color, const std::wstr
 // ---------------------------------------------------------------------------
 static const wchar_t *COLUMN_TITLES[] = {
 	L"クライアント", L"グループ", L"チャンネル", L"Space / Ch", L"優先度", L"BonDriver",
+	L"信号", L"受信Mbps", L"送信ドロップ", L"破棄",
 };
-static const double COLUMN_WEIGHTS[] = { 1.5, 0.6, 1.5, 0.7, 0.5, 2.2 };
+static const double COLUMN_WEIGHTS[] = { 1.5, 0.6, 1.5, 0.7, 0.5, 2.2, 0.6, 0.7, 0.7, 0.5 };
 static const int COLUMN_COUNT = sizeof(COLUMN_TITLES) / sizeof(COLUMN_TITLES[0]);
-static const double COLUMN_WEIGHT_SUM = 7.0;
+static const double COLUMN_WEIGHT_SUM = 9.5;
 
 struct Layout {
 	RECT client = { 0, 0, 0, 0 };
@@ -751,6 +782,23 @@ static void PaintView(HWND hWnd, HDC hDc)
 					{
 						RECT rc = { lay.colX[5], rowTop, lay.colX[5] + lay.colW[5], rowTop + lay.rowHeight };
 						DrawSingleLine(drawDc, FontPx(13, FW_NORMAL), COL_DRIVER, row.driver, rc, DT_LEFT);
+					}
+					// 監視値: 信号 / 受信Mbps / 送信ドロップ / 破棄
+					{
+						static const std::wstring *const cells[4] = { &row.signal, &row.rxMbps,
+							nullptr, nullptr };
+						for (int ci = 0; ci < 4; ci++)
+						{
+							if (lay.colW[6 + ci] <= 0)
+								continue;
+							RECT rc = { lay.colX[6 + ci], rowTop, lay.colX[6 + ci] + lay.colW[6 + ci], rowTop + lay.rowHeight };
+							if (ci < 2)
+								DrawSingleLine(drawDc, FontPx(13, FW_NORMAL), COL_TEXT, *cells[ci], rc, DT_LEFT);
+							else if (ci == 2)
+								DrawSingleLine(drawDc, FontPx(13, FW_NORMAL), COL_TEXT, std::to_wstring(row.sendDrop), rc, DT_LEFT);
+							else
+								DrawSingleLine(drawDc, FontPx(13, FW_NORMAL), COL_TEXT, std::to_wstring(row.discard), rc, DT_LEFT);
+						}
 					}
 				}
 				if (clip != NULL)
