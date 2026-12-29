@@ -49,10 +49,8 @@ public:
 		} else {
 			try {
 				m_pB61 = dynamic_cast<IB61Decoder2 *>(pB61);
-				if (m_pB61 != NULL) {
+				if (m_pB61 != NULL)
 					m_pB61->SetStripNullPacket(static_cast<bool>(strip));
-					m_pB61->SetStripHeaderCompressed(static_cast<bool>(stripHdr));
-				}
 			} catch (std::exception &) {
 				m_pB61 = NULL;
 				pB61->Release();
@@ -79,7 +77,6 @@ public:
 
 	// initialize parameter
 	static int strip;
-	static int stripHdr;
 
 private:
 	IB61Decoder2 *m_pB61;

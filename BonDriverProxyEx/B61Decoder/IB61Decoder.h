@@ -61,7 +61,6 @@ public:
 	};
 
 	virtual void SetStripNullPacket(const bool bEnable = true) = 0;
-	virtual void SetStripHeaderCompressed(const bool bEnable = true) = 0;
 
 	virtual const DWORD GetInputPacketNum(void) const = 0;
 	virtual const DWORD GetOutputPacketNum(void) const = 0;
