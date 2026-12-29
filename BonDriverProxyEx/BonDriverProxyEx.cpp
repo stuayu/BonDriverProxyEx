@@ -1187,7 +1187,7 @@ DWORD cProxyServerEx::Process()
 							fMbps = pInstance->m_pTsReaderArg->fRxMbps;
 							dwDiscard = pInstance->m_pTsReaderArg->dwDiscardCount;
 						}
-						len = ::wsprintfA(buf, "%02d: [%s]:[%d]\r\n     [%s][%s] / space[%u] ch[%u] / Lock[%d] / Signal[%.1f] / Rx[%.2f Mbps] / SendDrop[%u] / Discard[%u]\n", num, addr, port, pInstance->m_pDriversMapKey, pInstance->m_strBonDriver, pInstance->m_dwSpace, pInstance->m_dwChannel, pInstance->m_bChannelLock, fSig, fMbps, dwDrop, dwDiscard);
+						len = ::wsprintfA(buf, "%02d: [%s]:[%d]\r\n     [%s][%s] / space[%u] ch[%u] / Lock[%d] / Signal[%f] / Rx[%f Mbps] / SendDrop[%u] / Discard[%u]\n", num, addr, port, pInstance->m_pDriversMapKey, pInstance->m_strBonDriver, pInstance->m_dwSpace, pInstance->m_dwChannel, pInstance->m_bChannelLock, fSig, fMbps, dwDrop, dwDiscard);
 					}
 					if ((size_t)len >= left)
 					{
