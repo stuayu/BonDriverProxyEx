@@ -27,6 +27,7 @@ using B25Decoder = B25DecoderAdapter;
 #endif // USE_B25_DECODER_DLL
 #ifdef USE_B61_DECODER_DLL
 int B61DecoderAdapter::strip = 0;
+int B61DecoderAdapter::stripHdr = 0;
 #endif // USE_B61_DECODER_DLL
 
 static int g_b25_enable;
@@ -65,8 +66,10 @@ static int Init(HMODULE hModule)
 	g_b25_enable = GetPrivateProfileIntA("OPTION", "B25", 0, szIniPath);
 #ifdef USE_B61_DECODER_DLL
 	g_b61_enable = GetPrivateProfileIntA("OPTION", "B61", 0, szIniPath);
-	if (g_b61_enable)
+	if (g_b61_enable) {
 		B61DecoderAdapter::strip = GetPrivateProfileIntA("OPTION", "B61_STRIP", 0, szIniPath);
+		B61DecoderAdapter::stripHdr = GetPrivateProfileIntA("OPTION", "B61_STRIP_HDR", 0, szIniPath);
+	}
 #endif // USE_B61_DECODER_DLL
 	// INIファイルからアイコンの名前を取得
 	GetPrivateProfileStringA("OPTION", "ICON", "BDPEX_ICON_DEFAULT", szIconName, sizeof(szIconName), szIniPath);
