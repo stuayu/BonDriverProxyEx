@@ -32,11 +32,11 @@ jobs:
           ref: 0676da1cb1e43792555e127a6c062363af7d35c7
           path: ./libaribb25
 
-      # B61Decoder は private リポジトリのため、_DLL 構成だけ checkout して
+      # B61Decoder は private リポジトリのため、_DLL 構成と Release に checkout して
       # CMake で B61Decoder.dll を作り、後段で Build へ同梱する。
       # Secrets に B61DECODER_TOKEN (stuayu/B61Decoder の読み取り権限を持つ PAT) を設定すること。
       - name: Checkout B61Decoder
-        if: contains(matrix.configuration, 'DLL')
+        if: contains(matrix.configuration, 'DLL') || matrix.configuration == 'Release'
         uses: actions/checkout@v4
         with:
           repository: stuayu/B61Decoder
@@ -44,7 +44,7 @@ jobs:
           token: ${{ secrets.B61DECODER_TOKEN }}
 
       - name: Build B61Decoder.dll
-        if: contains(matrix.configuration, 'DLL')
+        if: contains(matrix.configuration, 'DLL') || matrix.configuration == 'Release'
         env:
           B61_BUILD_TYPE: ${{ contains(matrix.configuration, 'Debug') && 'Debug' || 'Release' }}
         run: |
@@ -66,7 +66,7 @@ jobs:
       - name: File Copy
         run: |
           cd BonDriverProxyEx
-          if ('${{ matrix.configuration }}' -like '*DLL*') {
+          if ('${{ matrix.configuration }}' -like '*DLL*' -or '${{ matrix.configuration }}' -eq 'Release') {
             $b61BuildType = if ('${{ matrix.configuration }}' -like 'Debug*') { 'Debug' } else { 'Release' }
             copy ..\\B61Decoder\\build\\$b61BuildType\\B61Decoder.dll ./${{ matrix.platform }}/${{ matrix.configuration }}/
           }
