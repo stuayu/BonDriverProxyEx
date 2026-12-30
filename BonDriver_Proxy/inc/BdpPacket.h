@@ -1,6 +1,8 @@
 #ifndef __BDPPACKET_H__
 #define __BDPPACKET_H__
 
+#include "../../inc/DropLog.h"
+
 enum enumCommand {
 	eSelectBonDriver = 0,
 	eCreateBonDriver,
@@ -140,6 +142,7 @@ public:
 			// TS‚Ìê‡‚Ì‚Ýƒhƒƒbƒv
 			if (p->IsTS())
 			{
+				DropLogRecord(eDropCliRecvFifo, p->GetBodyLength());
 				delete p;
 				return;
 			}

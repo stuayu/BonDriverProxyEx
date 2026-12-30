@@ -531,6 +531,7 @@
   <ItemGroup>
     <ClInclude Include="MainView.h" />
     <ClInclude Include="..\inc\BdpPacket.h" />
+    <ClInclude Include="..\inc\DropLog.h" />
     <ClInclude Include="..\inc\Common.h" />
     <ClInclude Include="..\inc\IBonDriver.h" />
     <ClInclude Include="..\inc\IBonDriver2.h" />

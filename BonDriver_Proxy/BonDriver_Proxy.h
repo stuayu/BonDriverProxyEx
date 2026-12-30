@@ -87,6 +87,7 @@ public:
 #endif
 			TS_DATA *pDel = front();
 			pop();
+			DropLogRecord(eDropCliTsQueue, pDel->dwSize);
 			delete pDel;
 		}
 		push(p);
