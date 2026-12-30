@@ -785,19 +785,17 @@ static void PaintView(HWND hWnd, HDC hDc)
 					}
 					// 監視値: 信号 / 受信Mbps / 送信ドロップ / 破棄
 					{
-						static const std::wstring *const cells[4] = { &row.signal, &row.rxMbps,
-							nullptr, nullptr };
+						// 行ごとに作る。static にすると最初の行のアドレスが残り、
+						// s_rows の差し替え後に解放済みの文字列を描いて落ちる
+						const std::wstring sendDrop = std::to_wstring(row.sendDrop);
+						const std::wstring discard = std::to_wstring(row.discard);
+						const std::wstring *const cells[4] = { &row.signal, &row.rxMbps, &sendDrop, &discard };
 						for (int ci = 0; ci < 4; ci++)
 						{
 							if (lay.colW[6 + ci] <= 0)
 								continue;
 							RECT rc = { lay.colX[6 + ci], rowTop, lay.colX[6 + ci] + lay.colW[6 + ci], rowTop + lay.rowHeight };
-							if (ci < 2)
-								DrawSingleLine(drawDc, FontPx(13, FW_NORMAL), COL_TEXT, *cells[ci], rc, DT_LEFT);
-							else if (ci == 2)
-								DrawSingleLine(drawDc, FontPx(13, FW_NORMAL), COL_TEXT, std::to_wstring(row.sendDrop), rc, DT_LEFT);
-							else
-								DrawSingleLine(drawDc, FontPx(13, FW_NORMAL), COL_TEXT, std::to_wstring(row.discard), rc, DT_LEFT);
+							DrawSingleLine(drawDc, FontPx(13, FW_NORMAL), COL_TEXT, *cells[ci], rc, DT_LEFT);
 						}
 					}
 				}
