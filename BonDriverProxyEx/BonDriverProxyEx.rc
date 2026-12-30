@@ -28,8 +28,8 @@ BDPEX_ICON_BLUE         ICON    ".\\BonDriverProxyEx_blue.ico"
 //
 
 VS_VERSION_INFO VERSIONINFO
- FILEVERSION 2023,12,2,0
- PRODUCTVERSION 1,1,6,7
+ FILEVERSION 2026,12,30,0
+ PRODUCTVERSION 1,1,6,9
  FILEFLAGSMASK 0x17L
 #ifdef _DEBUG
  FILEFLAGS 0x1L
@@ -45,12 +45,12 @@ BEGIN
         BLOCK "041104b0"
         BEGIN
             VALUE "FileDescription", "BonDriverProxyEx Host Process"
-            VALUE "FileVersion", "2023.12.2.0"
+            VALUE "FileVersion", "2026.12.30.0"
             VALUE "InternalName", "BonDriverProxyEx"
             VALUE "LegalCopyright", "2014 unknown"
             VALUE "OriginalFilename", "BonDriverProxyEx.exe"
             VALUE "ProductName", "BonDriverProxyEx Host"
-            VALUE "ProductVersion", "1.1.6.7"
+            VALUE "ProductVersion", "1.1.6.9"
         END
     END
     BLOCK "VarFileInfo"
