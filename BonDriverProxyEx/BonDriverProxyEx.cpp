@@ -1553,6 +1553,7 @@ DWORD WINAPI cProxyServerEx::TsReader(LPVOID pv)
 				pArg->dwRxBytesWindow += dwSize;
 				if (dwSize > MaxPacketSize)
 				{
+					DropLogRecord(eDropSrvTsOversize, dwSize);
 					dwSize = 0;
 					goto next_locked;
 				}
