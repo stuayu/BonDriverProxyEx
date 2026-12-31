@@ -35,6 +35,11 @@ static UnfreezeFn unfreeze = NULL;
 static std::wstring assetUrl, assetDigest;
 static bool deferred = false;	// 接続中のため適用を待っている
 static const wchar_t *const pidVar = L"BONDRIVERPROXYEX_UPDATE_PARENT_PID";
+static const wchar_t *const oldExeVar = L"BONDRIVERPROXYEX_UPDATE_OLD_EXE";
+static const wchar_t *const oldDllVar = L"BONDRIVERPROXYEX_UPDATE_OLD_DLL";
+static std::wstring ownVersion, previousExe, previousDll;	// ownVersion は起動時の版
+static bool startedByUpdate = false;
+static std::wstring ReadyName(DWORD pid) { return L"Local\\BonDriverProxyEx.Ready." + std::to_wstring((unsigned long long)pid); }
 
 static bool Stopped() { return stopEvent && WaitForSingleObject(stopEvent, 0) == WAIT_OBJECT_0; }
 static void SetState(State s) {
@@ -72,6 +77,18 @@ static bool CurrentVersion(std::wstring &s) {
     if (!GetFileVersionInfoW(path.c_str(), 0, size, data.data()) || !VerQueryValueW(data.data(), L"\\", (void **)&info, &len) || len < sizeof(*info) || info->dwSignature != 0xFEEF04BD) return false;
     wchar_t b[32]; if (swprintf_s(b, L"%u.%u.%u.%u", HIWORD(info->dwProductVersionMS), LOWORD(info->dwProductVersionMS), HIWORD(info->dwProductVersionLS), LOWORD(info->dwProductVersionLS)) < 0) return false;
     s = b; return true;
+}
+// 起動できなかった版は .update.skip に控えて、次の更新対象から外す
+static void Skip(const std::wstring &version) {
+    std::wstring path; if (!ModulePath(path)) return; path += L".update.skip";
+    HANDLE f = CreateFileW(path.c_str(), GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL); if (f == INVALID_HANDLE_VALUE) return;
+    DWORD w = 0; WriteFile(f, version.c_str(), (DWORD)(version.size() * sizeof(wchar_t)), &w, NULL); CloseHandle(f);
+}
+static bool Skipped(const std::wstring &version) {
+    std::wstring path; if (!ModulePath(path)) return false; path += L".update.skip";
+    HANDLE f = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL); if (f == INVALID_HANDLE_VALUE) return false;
+    wchar_t b[32] = {}; DWORD got = 0; BOOL ok = ReadFile(f, b, sizeof(b) - sizeof(wchar_t), &got, NULL); CloseHandle(f);
+    return ok && version == b;
 }
 // 必要な JSON 型をすべて検証し、重複キーは拒否する。
 struct Json { enum Kind { Null, Bool, Number, String, Array, Object } kind; bool b; std::wstring s; std::vector<Json> a; std::map<std::wstring, Json> o; Json(): kind(Null), b(false) {} };
@@ -142,13 +159,14 @@ static bool Sha256(const BYTE *data, size_t size, std::wstring &out) {
 static bool Check() {
     AcquireSRWLockExclusive(&lock); assetUrl.clear(); assetDigest.clear(); ReleaseSRWLockExclusive(&lock);
     SetState(CHECKING); std::wstring current; std::vector<BYTE> bytes; std::wstring text; Json root;
-    if (!CurrentVersion(current) || !Http(L"https://api.github.com/repos/stuayu/BonDriverProxyEx/releases/latest",bytes,4*1024*1024) || !Utf8(bytes,text)) return false;
+    current=ownVersion; if (current.empty() || !Http(L"https://api.github.com/repos/stuayu/BonDriverProxyEx/releases/latest",bytes,4*1024*1024) || !Utf8(bytes,text)) return false;
     Parser parser(text); if(!parser.value(root,0)) return false; parser.ws(); if(parser.p!=text.size()) return false;
     const Json *draft=Field(root,L"draft",Json::Bool), *pre=Field(root,L"prerelease",Json::Bool), *tag=Field(root,L"tag_name",Json::String), *assets=Field(root,L"assets",Json::Array);
     unsigned a[4], b[4]; if(!draft||!pre||draft->b||pre->b||!tag||!assets||!Version(current,a)||!Version(tag->s,b)||tag->s.size()>=32) return false;
     AcquireSRWLockExclusive(&lock); wcsncpy_s(status.current,current.c_str(),_TRUNCATE); wcsncpy_s(status.latest,tag->s.c_str(),_TRUNCATE); assetUrl.clear(); assetDigest.clear(); ReleaseSRWLockExclusive(&lock);
     int cmp=0; for(int i=0;i<4;++i) if(a[i]!=b[i]) {cmp=a[i]<b[i] ? -1:1;break;}
     if(cmp>=0) { SetState(LATEST); return true; }
+    if(Skipped(tag->s)) { Log(tag->s + L" は起動に失敗したので適用しません"); SetState(LATEST); return true; }
 #ifdef _WIN64
     std::wstring name=L"BonDriverProxyEx_x64_";
 #else
@@ -219,22 +237,26 @@ static bool TempDirectory(std::wstring &out) {
     wchar_t base[MAX_PATH+1], name[MAX_PATH+1]; DWORD n=GetTempPathW(MAX_PATH,base); if(!n||n>=MAX_PATH || !GetTempFileNameW(base,L"bup",0,name))return false;
     if(!DeleteFileW(name)||!CreateDirectoryW(name,NULL))return false; out=name; return true;
 }
-static bool ParentEnvironment(std::vector<wchar_t> &env) {
+static bool ParentEnvironment(std::vector<wchar_t> &env, const std::wstring &oldExe, const std::wstring &oldDll) {
     LPWCH block=GetEnvironmentStringsW(); if(!block)return false; size_t varlen=wcslen(pidVar); std::vector<std::wstring> entries;
     for(const wchar_t *p=block;*p;p+=wcslen(p)+1) { size_t n=wcslen(p); if(n>varlen && p[varlen]==L'=' && !_wcsnicmp(p,pidVar,varlen))continue; entries.push_back(p); }
     FreeEnvironmentStringsW(block); wchar_t item[128]; if(swprintf_s(item,L"%s=%lu",pidVar,GetCurrentProcessId())<0)return false; entries.push_back(item);
+    entries.push_back(std::wstring(oldExeVar)+L"="+oldExe); if(!oldDll.empty())entries.push_back(std::wstring(oldDllVar)+L"="+oldDll);
     std::sort(entries.begin(),entries.end(),[](const std::wstring &a,const std::wstring &b){return _wcsicmp(a.c_str(),b.c_str())<0;});
     for(const std::wstring &entry:entries)env.insert(env.end(),entry.c_str(),entry.c_str()+entry.size()+1); env.push_back(0); return true;
 }
-static bool Restart(const std::wstring &exe) {
+static bool Restart(const std::wstring &exe, const std::wstring &oldExe, const std::wstring &oldDll) {
     std::wstring cmd=GetCommandLineW(); if(cmd.empty())return false;
     DWORD n=GetCurrentDirectoryW(0,NULL); if(!n)return false; std::vector<wchar_t> cwd(n); if(!GetCurrentDirectoryW(n,cwd.data()))return false;
-    std::vector<wchar_t> env; if(!ParentEnvironment(env))return false;
+    std::vector<wchar_t> env; if(!ParentEnvironment(env,oldExe,oldDll))return false;
+    HANDLE ready=CreateEventW(NULL,TRUE,FALSE,ReadyName(GetCurrentProcessId()).c_str()); if(!ready)return false;
     STARTUPINFOW si={}; si.cb=sizeof(si); PROCESS_INFORMATION pi={};
-    if(!CreateProcessW(exe.c_str(),&cmd[0],NULL,NULL,FALSE,CREATE_UNICODE_ENVIRONMENT,env.data(),cwd.data(),&si,&pi))return false;
-    // 起動直後に終了する版なら元に戻す。新しい側は旧側の終了を待つので、ここでは生きているはず
-    bool alive = WaitForSingleObject(pi.hProcess, 5000) == WAIT_TIMEOUT;
-    CloseHandle(pi.hThread); CloseHandle(pi.hProcess); return alive;
+    if(!CreateProcessW(exe.c_str(),&cmd[0],NULL,NULL,FALSE,CREATE_UNICODE_ENVIRONMENT,env.data(),cwd.data(),&si,&pi)){CloseHandle(ready);return false;}
+    // 新しい版が設定を読み終えた合図を待つ。来なければ止めて元に戻す
+    HANDLE waits[2] = { ready, pi.hProcess };
+    bool ok = WaitForMultipleObjects(2, waits, FALSE, 30000) == WAIT_OBJECT_0;
+    if (!ok) { TerminateProcess(pi.hProcess, 1); WaitForSingleObject(pi.hProcess, 10000); }
+    CloseHandle(ready); CloseHandle(pi.hThread); CloseHandle(pi.hProcess); return ok;
 }
 static bool Apply(bool force) {
 #ifdef _DEBUG
@@ -271,7 +293,7 @@ static bool Apply(bool force) {
                         if(prepared && changeDll && dllExists) { movedDll=MoveFileW(dll.c_str(),dllOld.c_str())!=FALSE; prepared=movedDll; }
                         if(prepared) { placedExe=MoveFileW(newExe.c_str(),exe.c_str())!=FALSE; if(placedExe)ownExe=false; prepared=placedExe; }
                         if(prepared && changeDll) { placedDll=MoveFileW(newDll.c_str(),dll.c_str())!=FALSE; if(placedDll)ownDll=false; prepared=placedDll; }
-                        if(prepared && !Stopped()) success=Restart(exe);
+                        if(prepared && !Stopped()) { success=Restart(exe,old,movedDll?dllOld:std::wstring()); if(!success) { std::wstring v; AcquireSRWLockShared(&lock); v=status.latest; ReleaseSRWLockShared(&lock); Skip(v); } }
                         if(!success) {
                             if(placedDll)DeleteFileW(dll.c_str()); if(movedDll)MoveFileW(dllOld.c_str(),dll.c_str());
                             if(placedExe)DeleteFileW(exe.c_str()); if(movedExe)MoveFileW(old.c_str(),exe.c_str());
@@ -303,14 +325,35 @@ static DWORD WINAPI Thread(void *) {
 } // namespace Detail
 
 void WaitForPreviousProcess() {
+    wchar_t path[32768];
+    DWORD len=GetEnvironmentVariableW(Detail::oldExeVar,path,32768); if(len && len<32768) Detail::previousExe=path;
+    len=GetEnvironmentVariableW(Detail::oldDllVar,path,32768); if(len && len<32768) Detail::previousDll=path;
+    SetEnvironmentVariableW(Detail::oldExeVar,NULL); SetEnvironmentVariableW(Detail::oldDllVar,NULL);
     wchar_t value[32]; DWORD n=GetEnvironmentVariableW(Detail::pidVar,value,32); SetEnvironmentVariableW(Detail::pidVar,NULL); if(!n||n>=32)return;
     DWORD pid=0; for(DWORD i=0;i<n;++i){if(value[i]<L'0'||value[i]>L'9'||pid>(MAXDWORD-(value[i]-L'0'))/10)return;pid=pid*10+(value[i]-L'0');} if(!pid||pid==GetCurrentProcessId())return;
-    HANDLE p=OpenProcess(SYNCHRONIZE,FALSE,pid); if(p){WaitForSingleObject(p,60000);CloseHandle(p);}
+    HANDLE p=OpenProcess(SYNCHRONIZE,FALSE,pid);
+    Detail::startedByUpdate=true;
+    HANDLE ready=OpenEventW(EVENT_MODIFY_STATE,FALSE,Detail::ReadyName(pid).c_str()); if(ready){SetEvent(ready);CloseHandle(ready);}
+    if(p){WaitForSingleObject(p,60000);CloseHandle(p);}
+}
+bool StartedByUpdate() { return Detail::startedByUpdate; }
+// 更新後の版が待ち受けできないときに、前の版へ戻して起動し直す
+void RevertToPrevious() {
+    using namespace Detail;
+    std::wstring exe, version; if(previousExe.empty() || !ModulePath(exe)) return;
+    if(CurrentVersion(version)) Skip(version);
+    std::wstring bad=exe+L".bad"; DeleteFileW(bad.c_str());
+    if(!MoveFileW(exe.c_str(),bad.c_str())) return;
+    if(!MoveFileW(previousExe.c_str(),exe.c_str())) { MoveFileW(bad.c_str(),exe.c_str()); return; }
+    if(!previousDll.empty()) { std::wstring dll=Directory(exe)+L"\\B61Decoder.dll", badDll=dll+L".bad"; DeleteFileW(badDll.c_str()); if(MoveFileW(dll.c_str(),badDll.c_str())) MoveFileW(previousDll.c_str(),dll.c_str()); }
+    Log(L"待ち受けに失敗したので前の版に戻しました");
+    std::wstring cmd=GetCommandLineW(); STARTUPINFOW si={}; si.cb=sizeof(si); PROCESS_INFORMATION pi={};
+    if(CreateProcessW(exe.c_str(),&cmd[0],NULL,NULL,FALSE,0,NULL,NULL,&si,&pi)) { CloseHandle(pi.hThread); CloseHandle(pi.hProcess); }
 }
 void Start(HWND notify,UINT msg,int mode,int checkHours,FreezeFn freeze,UnfreezeFn unfreeze) {
     using namespace Detail; AcquireSRWLockExclusive(&lock); if(worker){ReleaseSRWLockExclusive(&lock);return;}
     target=notify; message=msg; updateMode=mode; intervalHours=checkHours>0?checkHours:24; if(intervalHours>24*365)intervalHours=24*365; Detail::freeze=freeze; Detail::unfreeze=unfreeze; status={}; status.state=IDLE; assetUrl.clear();assetDigest.clear();checkRequested=applyRequested=false;
-    std::wstring current; if(CurrentVersion(current))wcsncpy_s(status.current,current.c_str(),_TRUNCATE);
+    std::wstring current; if(CurrentVersion(current)) ownVersion=current, wcsncpy_s(status.current,current.c_str(),_TRUNCATE);
     stopEvent=CreateEventW(NULL,TRUE,FALSE,NULL); wakeEvent=CreateEventW(NULL,FALSE,FALSE,NULL);
     if(stopEvent&&wakeEvent)worker=CreateThread(NULL,0,Thread,NULL,0,NULL);
     if(!worker){if(stopEvent)CloseHandle(stopEvent);if(wakeEvent)CloseHandle(wakeEvent);stopEvent=wakeEvent=NULL;status.state=FAILED;}

@@ -2344,12 +2344,24 @@ static int Listen(char *host, char *port)
 				{
 					len--;
 #ifdef HAVE_UI
+					// accept はロックの外で呼ぶ (戻らない場合に画面側を止めないため)
 					g_AcceptLock.Enter();
-					csock = g_AcceptPaused ? INVALID_SOCKET : accept(lsock[i], NULL, NULL);
-					if (csock != INVALID_SOCKET)
-						++g_ConnectionCount;
-					const bool paused = g_AcceptPaused;
+					bool paused = g_AcceptPaused;
 					g_AcceptLock.Leave();
+					csock = paused ? INVALID_SOCKET : accept(lsock[i], NULL, NULL);
+					if (csock != INVALID_SOCKET)
+					{
+						g_AcceptLock.Enter();
+						paused = g_AcceptPaused;
+						if (!paused)
+							++g_ConnectionCount;
+						g_AcceptLock.Leave();
+						if (paused)
+						{
+							closesocket(csock);
+							csock = INVALID_SOCKET;
+						}
+					}
 					if (paused)
 						Sleep(100);	// 更新の適用中は受け付けない
 					if (csock != INVALID_SOCKET)
@@ -2659,6 +2671,12 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE/*hPrevInstance*/, LPSTR/*lpCmd
 		delete phi;
 		MessageBox(NULL, _T("待ち受けスレッドの作成に失敗しました。"), _T("Error"), MB_OK);
 		return -3;
+	}
+	// 更新直後に待ち受けスレッドがすぐ終わるのは失敗。前の版に戻す
+	if (AutoUpdate::StartedByUpdate() && WaitForSingleObject(g_hListenThread, 3000) == WAIT_OBJECT_0)
+	{
+		AutoUpdate::RevertToPrevious();
+		return -4;
 	}
 
 	MSG msg;
