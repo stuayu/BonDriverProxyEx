@@ -47,6 +47,8 @@
   </ItemGroup>
   <ItemGroup>
     <ClInclude Include="MainView.h" />
+    <ClInclude Include="AutoUpdate.h" />
+    <ClInclude Include="TrayPopup.h" />
     <ClInclude Include="..\inc\IBonDriver2.h">
       <Filter>ヘッダー ファイル</Filter>
     </ClInclude>

@@ -3,10 +3,34 @@ name: BonDriverProxyEx_Build
 on:
   push:
     branches: [main]
+    tags: ['[0-9]*.[0-9]*.[0-9]*.[0-9]*']
   workflow_dispatch:
 
 jobs:
+  validate-version:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: タグと ProductVersion の確認
+        if: startsWith(github.ref, 'refs/tags/')
+        shell: pwsh
+        env:
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: |
+          if ($env:RELEASE_TAG -cnotmatch '^\d+\.\d+\.\d+\.\d+$') {
+            throw 'タグは4要素の数値版で指定してください。'
+          }
+          $rc = Get-Content BonDriverProxyEx/BonDriverProxyEx.rc -Raw
+          $numeric = [regex]::Matches($rc, '(?m)^\s*PRODUCTVERSION\s+(\d+),(\d+),(\d+),(\d+)\s*$')
+          $string = [regex]::Matches($rc, '(?m)^\s*VALUE\s+"ProductVersion",\s*"([^"]+)"\s*$')
+          if ($numeric.Count -ne 1 -or $string.Count -ne 1) { throw 'ProductVersion を特定できません。' }
+          $version = ($numeric[0].Groups[1..4] | ForEach-Object { $_.Value }) -join '.'
+          if ($version -cne $env:RELEASE_TAG -or $string[0].Groups[1].Value -cne $env:RELEASE_TAG) {
+            throw 'タグと ProductVersion が一致しません。'
+          }
+
   build:
+    needs: validate-version
     runs-on: windows-latest
     strategy:
       matrix:
@@ -83,3 +107,36 @@ jobs:
         with:
           name: BonDriverProxyEx_${{ matrix.platform }}_${{ matrix.configuration }}
           path: BonDriverProxyEx/Build
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/')
+    needs: build
+    runs-on: windows-latest
+    permissions:
+      contents: write
+    steps:
+      - name: 成果物の取得
+        uses: actions/download-artifact@v4
+        with:
+          pattern: BonDriverProxyEx_*
+          path: artifacts
+      - name: Release zip の作成と公開
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: |
+          $files = @()
+          foreach ($platform in @('x64', 'Win32')) {
+            foreach ($configuration in @('Release', 'Release_DLL')) {
+              $name = "BonDriverProxyEx_${platform}_${configuration}"
+              $source = Join-Path 'artifacts' $name
+              if (!(Test-Path $source -PathType Container)) { throw "成果物がありません: $name" }
+              $zip = Join-Path $PWD "$name.zip"
+              Compress-Archive -Path (Join-Path $source '*') -DestinationPath $zip
+              $files += $zip
+            }
+          }
+          gh release create $env:RELEASE_TAG @files --verify-tag --title $env:RELEASE_TAG
+          if ($LASTEXITCODE -ne 0) { throw 'GitHub Release の作成に失敗しました。' }

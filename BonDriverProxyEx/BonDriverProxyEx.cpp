@@ -17,6 +17,35 @@
 HINSTANCE g_hInstance;
 HWND g_hWnd;
 HMENU g_hMenu;
+// accept と更新時の受付停止を同じロックで直列化する
+static cCriticalSection g_AcceptLock;
+static size_t g_ConnectionCount = 0;
+static bool g_AcceptPaused = false;
+static size_t ConnectionCount()
+{
+	LOCK(g_AcceptLock);
+	return g_ConnectionCount;
+}
+static void ConnectionClosed()
+{
+	LOCK(g_AcceptLock);
+	--g_ConnectionCount;
+}
+static bool UpdateFreeze(bool force)
+{
+	LOCK(g_AcceptLock);
+	if (!force && g_ConnectionCount != 0)
+		return false;
+	g_AcceptPaused = true;
+	return true;
+}
+static void UpdateUnfreeze()
+{
+	LOCK(g_AcceptLock);
+	g_AcceptPaused = false;
+}
+static int g_AutoUpdateMode = 1;
+static int g_UpdateCheckHours = 6;
 #endif
 
 #ifdef USE_B25_DECODER_DLL
@@ -59,6 +88,10 @@ static int Init(HMODULE hModule)
 
 	GetPrivateProfileStringA("OPTION", "ADDRESS", "127.0.0.1", g_Host, sizeof(g_Host), szIniPath);
 	GetPrivateProfileStringA("OPTION", "PORT", "1192", g_Port, sizeof(g_Port), szIniPath);
+#ifdef HAVE_UI
+	g_AutoUpdateMode = static_cast<int>(GetPrivateProfileIntA("OPTION", "AUTO_UPDATE", 1, szIniPath));
+	g_UpdateCheckHours = static_cast<int>(GetPrivateProfileIntA("OPTION", "UPDATE_CHECK_HOURS", 6, szIniPath));
+#endif
 	g_OpenTunerRetDelay = GetPrivateProfileIntA("OPTION", "OPENTUNER_RETURN_DELAY", 0, szIniPath);
 	g_SandBoxedRelease = GetPrivateProfileIntA("OPTION", "SANDBOXED_RELEASE", 0, szIniPath);
 	g_DisableUnloadBonDriver = GetPrivateProfileIntA("OPTION", "DISABLE_UNLOAD_BONDRIVER", 0, szIniPath);
@@ -294,23 +327,31 @@ static void ShutdownInstances()
 		g_ShutdownEvent.Set();
 
 	// まず待ち受けスレッドの終了を待つ
+#ifndef HAVE_UI
 	g_Lock.Enter();
+#endif
 	if (g_hListenThread != NULL)
 	{
 		WaitForSingleObject(g_hListenThread, INFINITE);
 		CloseHandle(g_hListenThread);
 		g_hListenThread = NULL;
 	}
+#ifndef HAVE_UI
 	g_Lock.Leave();
+#endif
 
 	// 全クライアントインスタンスの終了を待つ
 	for (;;)
 	{
-		// g_InstanceListの数確認でわざわざロックしてるのは、cProxyServerExインスタンスが
-		// "リストからは削除されていてもデストラクタが終了していない"状態を排除する為
+#ifdef HAVE_UI
+		// 選択前の接続とデストラクタの終了も待つ
+		size_t num = ConnectionCount();
+#else
+		// リスト削除後にデストラクタが終わるまで待つ
 		g_Lock.Enter();
 		size_t num = g_InstanceList.size();
 		g_Lock.Leave();
+#endif
 		if (num == 0)
 			break;
 		Sleep(10);
@@ -416,6 +457,7 @@ DWORD WINAPI cProxyServerEx::Reception(LPVOID pv)
 	delete pProxy; // プロキシサーバーオブジェクトを削除
 
 #ifdef HAVE_UI
+	ConnectionClosed();
 	// UIが有効な場合、ウィンドウを再描画
 	::InvalidateRect(g_hWnd, NULL, TRUE);
 #endif
@@ -2301,7 +2343,19 @@ static int Listen(char *host, char *port)
 				if (FD_ISSET(lsock[i], &rd))
 				{
 					len--;
+#ifdef HAVE_UI
+					g_AcceptLock.Enter();
+					csock = g_AcceptPaused ? INVALID_SOCKET : accept(lsock[i], NULL, NULL);
+					if (csock != INVALID_SOCKET)
+						++g_ConnectionCount;
+					const bool paused = g_AcceptPaused;
+					g_AcceptLock.Leave();
+					if (paused)
+						Sleep(100);	// 更新の適用中は受け付けない
+					if (csock != INVALID_SOCKET)
+#else
 					if ((csock = accept(lsock[i], NULL, NULL)) != INVALID_SOCKET)
+#endif
 					{
 						cProxyServerEx *pProxy = new cProxyServerEx();
 						pProxy->setSocket(csock);
@@ -2310,8 +2364,13 @@ static int Listen(char *host, char *port)
 							CloseHandle(hThread);
 						else
 						{
+#ifndef HAVE_UI
 							closesocket(csock);
+#endif
 							delete pProxy;
+#ifdef HAVE_UI
+							ConnectionClosed();
+#endif
 						}
 					}
 				}
@@ -2340,7 +2399,7 @@ void NotifyIcon(int mode)
 		nid.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
 		nid.uCallbackMessage = WM_TASKTRAY;
 		nid.hIcon = LoadIcon(g_hInstance, wszIconName);
-		lstrcpy(nid.szTip, g_szAppName);
+		StringCchPrintf(nid.szTip, _countof(nid.szTip), _T("%s 接続 %llu 台"), g_szAppName, static_cast<unsigned long long>(ConnectionCount()));
 		// Explorerの準備ができていない間はERROR_TIMEOUT以外でも失敗するので、エラー内容に依らず再試行する
 		for (int i = 0; i < 1000; i++)
 		{
@@ -2359,7 +2418,42 @@ void NotifyIcon(int mode)
 	}
 }
 
+#include "AutoUpdate.h"
 #include "MainView.h"
+#include "TrayPopup.h"
+
+#define WM_UPDATE_NOTIFY	(WM_APP + 0x51)
+#define ID_UPDATE_CHECK		0x9101
+#define ID_UPDATE_APPLY		0x9102
+#define TIMER_TRAYTIP		0x7001
+
+static void RefreshUpdateMenu()
+{
+	DeleteMenu(g_hMenu, ID_UPDATE_APPLY, MF_BYCOMMAND);
+	const AutoUpdate::Status st = AutoUpdate::GetStatus();
+	if (st.state == AutoUpdate::AVAILABLE)
+	{
+		TCHAR text[64];
+		StringCchPrintf(text, _countof(text), _T("%ls に更新"), st.latest);
+		InsertMenu(g_hMenu, ID_UPDATE_CHECK, MF_BYCOMMAND | MF_STRING, ID_UPDATE_APPLY, text);
+	}
+}
+
+static void RefreshTrayTip()
+{
+	static size_t previous = static_cast<size_t>(-1);
+	const size_t count = ConnectionCount();
+	if (count == previous)
+		return;
+	NOTIFYICONDATA nid = {};
+	nid.cbSize = sizeof(nid);
+	nid.hWnd = g_hWnd;
+	nid.uID = ID_TASKTRAY;
+	nid.uFlags = NIF_TIP;
+	StringCchPrintf(nid.szTip, _countof(nid.szTip), _T("%s 接続 %llu 台"), g_szAppName, static_cast<unsigned long long>(count));
+	if (Shell_NotifyIcon(NIM_MODIFY, &nid))
+		previous = count;
+}
 
 LRESULT CALLBACK WndProc(HWND hWnd, UINT iMsg, WPARAM wParam, LPARAM lParam)
 {
@@ -2370,6 +2464,7 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT iMsg, WPARAM wParam, LPARAM lParam)
 	case WM_CREATE:
 		s_iTaskbarRestart = RegisterWindowMessage(_T("TaskbarCreated"));
 		MainView::Create(hWnd, ((LPCREATESTRUCT)lParam)->hInstance);
+		SetTimer(hWnd, TIMER_TRAYTIP, 2000, NULL);
 		return 0;
 
 	case WM_DESTROY:
@@ -2393,6 +2488,7 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT iMsg, WPARAM wParam, LPARAM lParam)
 	}
 
 	case WM_TIMER:
+		RefreshTrayTip();
 		MainView::Refresh(hWnd);
 		return 0;
 
@@ -2409,8 +2505,12 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT iMsg, WPARAM wParam, LPARAM lParam)
 	{
 		switch (LOWORD(lParam))
 		{
-		case WM_LBUTTONDOWN:
+		case WM_LBUTTONUP:
+			TrayPopup::Toggle(hWnd, g_hInstance);
+			return 0;
 		case WM_RBUTTONDOWN:
+			TrayPopup::Destroy();
+			RefreshUpdateMenu();
 			POINT pt;
 			GetCursorPos(&pt);
 			SetForegroundWindow(hWnd);
@@ -2425,6 +2525,19 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT iMsg, WPARAM wParam, LPARAM lParam)
 	{
 		switch (LOWORD(wParam))
 		{
+		case ID_UPDATE_CHECK:
+			AutoUpdate::CheckNow();
+			return 0;
+
+		case ID_UPDATE_APPLY:
+			if (ConnectionCount() != 0)
+			{
+				if (MessageBox(hWnd, _T("接続中のクライアントが存在しています。切断されますがよろしいですか？"), _T("Caution"), MB_YESNO) != IDYES)
+					return 0;
+			}
+			AutoUpdate::ApplyNow();
+			return 0;
+
 		case ID_TASKTRAY_SHOW:
 		{
 			ModifyMenu(g_hMenu, 0, MF_BYPOSITION | MF_STRING, ID_TASKTRAY_HIDE, _T("情報ウィンドウ非表示"));
@@ -2441,7 +2554,7 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT iMsg, WPARAM wParam, LPARAM lParam)
 
 		case ID_TASKTRAY_RELOAD:
 		{
-			if (!g_InstanceList.empty())
+			if (ConnectionCount() != 0)
 			{
 				if (MessageBox(hWnd, _T("接続中のクライアントが存在しています。切断されますがよろしいですか？"), _T("Caution"), MB_YESNO) != IDYES)
 					return 0;
@@ -2470,7 +2583,7 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT iMsg, WPARAM wParam, LPARAM lParam)
 
 		case ID_TASKTRAY_EXIT:
 		{
-			if (!g_InstanceList.empty())
+			if (ConnectionCount() != 0)
 			{
 				if (MessageBox(hWnd, _T("接続中のクライアントが存在していますが、よろしいですか？"), _T("Caution"), MB_YESNO) != IDYES)
 					return 0;
@@ -2481,6 +2594,15 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT iMsg, WPARAM wParam, LPARAM lParam)
 		}
 		break;
 	}
+
+	case WM_UPDATE_NOTIFY:
+		if (wParam == 1)
+		{
+			// 新しいプロセスを起動済みなので終了する
+			TrayPopup::Destroy();
+			PostQuitMessage(0);
+		}
+		return 0;
 
 	default:
 		if (iMsg == s_iTaskbarRestart)
@@ -2515,6 +2637,9 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE/*hPrevInstance*/, LPSTR/*lpCmd
 		MessageBox(NULL, _T("iniファイルが見つかりません。"), _T("Error"), MB_OK);
 		return -1;
 	}
+
+	// 更新で起動されたときは、旧プロセスがポートを放すのを待つ
+	AutoUpdate::WaitForPreviousProcess();
 
 	// Winsockの初期化
 	WSADATA wsa;
@@ -2591,7 +2716,9 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE/*hPrevInstance*/, LPSTR/*lpCmd
 	InsertMenu(g_hMenu, 0, MF_BYPOSITION | MF_STRING, ID_TASKTRAY_SHOW, _T("情報ウィンドウ表示"));
 	InsertMenu(g_hMenu, 1, MF_BYPOSITION | MF_STRING, ID_TASKTRAY_RELOAD, _T("ini再読み込み"));
 	InsertMenu(g_hMenu, 2, MF_BYPOSITION | MF_STRING, ID_TASKTRAY_EXIT, _T("終了"));
+	InsertMenu(g_hMenu, ID_TASKTRAY_EXIT, MF_BYCOMMAND | MF_STRING, ID_UPDATE_CHECK, _T("更新を確認"));
 	NotifyIcon(0);
+	AutoUpdate::Start(g_hWnd, WM_UPDATE_NOTIFY, g_AutoUpdateMode, g_UpdateCheckHours, UpdateFreeze, UpdateUnfreeze);
 
 	// メッセージループ
 	while (GetMessage(&msg, NULL, 0, 0))
@@ -2601,6 +2728,8 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE/*hPrevInstance*/, LPSTR/*lpCmd
 	}
 
 	// クリーンアップ処理
+	AutoUpdate::Stop();
+	TrayPopup::Destroy();
 	ShutdownInstances();    // g_hListenThreadはこの中でCloseHandle()される
 	CleanUp();              // ShutdownInstances()でDriversMapにアクセスするスレッドは無くなっているはず
 
