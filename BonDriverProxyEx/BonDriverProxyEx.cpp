@@ -1489,7 +1489,6 @@ DWORD WINAPI cProxyServerEx::TsReader(LPVOID pv)
 	float fSignalLevel = 0;
 	DWORD ret = 300;
 	const DWORD TsPacketBufSize = g_TsPacketBufSize;
-	const DWORD MaxPacketSize = TsPacketBufSize * 2; // 追加上限
 	BYTE *pBuf, *pTsBuf;
 	try
 	{
@@ -1551,84 +1550,95 @@ DWORD WINAPI cProxyServerEx::TsReader(LPVOID pv)
 				if (!pIBon->GetTsStream(&pBuf, &dwSize, &dwRemain) || (dwSize == 0))
 					goto next_locked;
 				pArg->dwRxBytesWindow += dwSize;
-				if (dwSize > MaxPacketSize)
+				BYTE *pInput = pBuf;
+				DWORD inputLeft = dwSize;
+				while (inputLeft != 0)
 				{
-					DropLogRecord(eDropSrvTsOversize, dwSize);
-					dwSize = 0;
-					goto next_locked;
-				}
-				if (pArg->IsB25Enabled())
-				{
-					pArg->b25.decode(pBuf, dwSize, &pBuf, &dwSize);
-					if (dwSize == 0 || dwSize > MaxPacketSize) {
-						pArg->dwDiscardCount++;
-						goto next_locked;
-					}
-				}
-#ifdef USE_B61_DECODER_DLL
-				if (pArg->IsB61Enabled())
-				{
-					pArg->b61.decode(pBuf, dwSize, &pBuf, &dwSize);
-					if (dwSize == 0 || dwSize > MaxPacketSize) {
-						pArg->dwDiscardCount++;
-						goto next_locked;
-					}
-				}
-#endif // USE_B61_DECODER_DLL
-				if ((pos + dwSize) <= TsPacketBufSize) // <= に変更（==で境界）
-				{
-					::memcpy(&pTsBuf[pos], pBuf, dwSize);
-					pos += dwSize;
-					if (dwRemain == 0)
+					const DWORD inputSize = (inputLeft < TsPacketBufSize) ? inputLeft : TsPacketBufSize;
+					pBuf = pInput;
+					dwSize = inputSize;
+					pInput += inputSize;
+					inputLeft -= inputSize;
+					if (pArg->IsB25Enabled())
 					{
-						std::vector<cProxyServerEx *> receivers(TsReceiversList.begin(), TsReceiversList.end()); // コピーして安全イテレーション
-						for (auto receiver : receivers)
-							if (receiver) receiver->makePacket(eGetTsStream, pTsBuf, pos, fSignalLevel);
+						pArg->b25.decode(pBuf, dwSize, &pBuf, &dwSize);
+						if (dwSize == 0) {
+							pArg->dwDiscardCount++;
+							continue;
+						}
+					}
+#ifdef USE_B61_DECODER_DLL
+					if (pArg->IsB61Enabled())
+					{
+						pArg->b61.decode(pBuf, dwSize, &pBuf, &dwSize);
+						if (dwSize == 0) {
+							pArg->dwDiscardCount++;
+							continue;
+						}
+					}
+#endif // USE_B61_DECODER_DLL
+					if (dwSize <= (TsPacketBufSize - pos)) // <= に変更（==で境界）
+					{
+						::memcpy(&pTsBuf[pos], pBuf, dwSize);
+						pos += dwSize;
+						if (dwRemain == 0 && inputLeft == 0)
+						{
+							std::vector<cProxyServerEx *> receivers(TsReceiversList.begin(), TsReceiversList.end()); // コピーして安全イテレーション
+							for (auto receiver : receivers)
+								if (receiver) receiver->makePacket(eGetTsStream, pTsBuf, pos, fSignalLevel);
 #if _DEBUG && DETAILLOG
-						_RPT3(_CRT_WARN, "makePacket0() : %u : size[%x] / dwRemain[%d]\n", Counter++, pos, dwRemain);
+							_RPT3(_CRT_WARN, "makePacket0() : %u : size[%x] / dwRemain[%d]\n", Counter++, pos, dwRemain);
 #endif
-						pos = 0;
+							pos = 0;
+						}
+					}
+					else
+					{
+						DWORD left, dwLen = TsPacketBufSize - pos;
+						::memcpy(&pTsBuf[pos], pBuf, dwLen);
+						std::vector<cProxyServerEx *> receivers(TsReceiversList.begin(), TsReceiversList.end());
+						for (auto receiver : receivers)
+							if (receiver) receiver->makePacket(eGetTsStream, pTsBuf, TsPacketBufSize, fSignalLevel);
+#if _DEBUG && DETAILLOG
+						_RPT3(_CRT_WARN, "makePacket1() : %u : size[%x] / dwRemain[%d]\n", Counter++, TsPacketBufSize, dwRemain);
+#endif
+						left = dwSize - dwLen;
+						pBuf += dwLen;
+						while (left >= TsPacketBufSize)
+						{
+							receivers = std::vector<cProxyServerEx *>(TsReceiversList.begin(), TsReceiversList.end()); // 再コピー
+							for (auto receiver : receivers)
+								if (receiver) receiver->makePacket(eGetTsStream, pBuf, TsPacketBufSize, fSignalLevel);
+#if _DEBUG && DETAILLOG
+							_RPT2(_CRT_WARN, "makePacket2() : %u : size[%x]\n", Counter++, TsPacketBufSize);
+#endif
+							left -= TsPacketBufSize;
+							pBuf += TsPacketBufSize;
+						}
+						if (left != 0)
+						{
+							if (dwRemain == 0 && inputLeft == 0)
+							{
+								receivers = std::vector<cProxyServerEx *>(TsReceiversList.begin(), TsReceiversList.end());
+								for (auto receiver : receivers)
+									if (receiver) receiver->makePacket(eGetTsStream, pBuf, left, fSignalLevel);
+#if _DEBUG && DETAILLOG
+								_RPT3(_CRT_WARN, "makePacket3() : %u : size[%x] / dwRemain[%d]\n", Counter++, left, dwRemain);
+#endif
+								left = 0;
+							}
+							else
+								::memcpy(pTsBuf, pBuf, left);
+						}
+						pos = left;
 					}
 				}
-				else
+				if (dwRemain == 0 && pos != 0)
 				{
-					DWORD left, dwLen = TsPacketBufSize - pos;
-					::memcpy(&pTsBuf[pos], pBuf, dwLen);
 					std::vector<cProxyServerEx *> receivers(TsReceiversList.begin(), TsReceiversList.end());
 					for (auto receiver : receivers)
-						if (receiver) receiver->makePacket(eGetTsStream, pTsBuf, TsPacketBufSize, fSignalLevel);
-#if _DEBUG && DETAILLOG
-					_RPT3(_CRT_WARN, "makePacket1() : %u : size[%x] / dwRemain[%d]\n", Counter++, TsPacketBufSize, dwRemain);
-#endif
-					left = dwSize - dwLen;
-					pBuf += dwLen;
-					while (left >= TsPacketBufSize)
-					{
-						receivers = std::vector<cProxyServerEx *>(TsReceiversList.begin(), TsReceiversList.end()); // 再コピー
-						for (auto receiver : receivers)
-							if (receiver) receiver->makePacket(eGetTsStream, pBuf, TsPacketBufSize, fSignalLevel);
-#if _DEBUG && DETAILLOG
-						_RPT2(_CRT_WARN, "makePacket2() : %u : size[%x]\n", Counter++, TsPacketBufSize);
-#endif
-						left -= TsPacketBufSize;
-						pBuf += TsPacketBufSize;
-					}
-					if (left != 0)
-					{
-						if (dwRemain == 0)
-						{
-							receivers = std::vector<cProxyServerEx *>(TsReceiversList.begin(), TsReceiversList.end());
-							for (auto receiver : receivers)
-								if (receiver) receiver->makePacket(eGetTsStream, pBuf, left, fSignalLevel);
-#if _DEBUG && DETAILLOG
-							_RPT3(_CRT_WARN, "makePacket3() : %u : size[%x] / dwRemain[%d]\n", Counter++, left, dwRemain);
-#endif
-							left = 0;
-						}
-						else
-							::memcpy(pTsBuf, pBuf, left);
-					}
-					pos = left;
+						if (receiver) receiver->makePacket(eGetTsStream, pTsBuf, pos, fSignalLevel);
+					pos = 0;
 				}
 			}
 			catch (...)
