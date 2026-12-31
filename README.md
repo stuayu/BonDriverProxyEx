@@ -1,14 +1,36 @@
 # BonDriverProxyEx
 - [BonDriverProxyEx](#bondriverproxyex)
+	- [ダウンロード](#ダウンロード)
 	- [BonDriverProxyExとは](#bondriverproxyexとは)
 	- [BonDriverProxyとの設定方法の違い](#bondriverproxyとの設定方法の違い)
 		- [1. サーバー側](#1-サーバー側)
 		- [2. クライアント側](#2-クライアント側)
+	- [スクランブル解除 (B25 / B1 / B61)](#スクランブル解除-b25--b1--b61)
+	- [自動更新](#自動更新)
+	- [タスクトレイと情報ウィンドウ](#タスクトレイと情報ウィンドウ)
+	- [TS を捨てた時の記録 (drop.log)](#ts-を捨てた時の記録-droplog)
 	- [サンプル](#サンプル)
 	- [ビルド](#ビルド)
 - [最後に](#最後に)
 	- [LICENSE](#license)
 	- [更新履歴](#更新履歴)
+
+## ダウンロード
+GitHub Releases のタグ付きリリースから、以下の 4 種の zip を配布しています。
+ビルドは `.github/workflows/build.yml` の `build`（x64 / Win32 × Release / Release_DLL / Debug / Debug_DLL）と `release`（タグ時に Release / Release_DLL のみ zip 化）が生成します。
+
+| ファイル | プラットフォーム | B25 | B61 | 備考 |
+| --- | --- | --- | --- | --- |
+| `BonDriverProxyEx_x64_Release.zip` | x64 | 埋め込み | `B61Decoder.dll` | |
+| `BonDriverProxyEx_x64_Release_DLL.zip` | x64 | 外部 DLL | `B61Decoder.dll` | |
+| `BonDriverProxyEx_Win32_Release.zip` | Win32 | 埋め込み | `B61Decoder.dll` | |
+| `BonDriverProxyEx_Win32_Release_DLL.zip` | Win32 | 外部 DLL | `B61Decoder.dll` | |
+
+- `Release` は `USE_B61_DECODER_DLL` のみでビルドし、B25 デコーダは `BonDriverProxyEx` に埋め込み、B61 デコーダは同梱の `B61Decoder.dll` を使います。
+- `Release_DLL` は `USE_B25_DECODER_DLL` と `USE_B61_DECODER_DLL` の両方でビルドし、B25 も外部 DLL（`B25Decoder.dll` / `libaribb25.dll` / `B1Decoder.dll` / `libaribb1.dll` の順に探索）から読み込みます。これらの DLL は zip に含まれないため、別途用意してください。
+- zip にはビルド成果物に加えて `BonDriver_Proxy_Sample.ini`、`BonDriverProxyEx_Sample.ini`、`LICENSE.txt`、`MEMO.txt`、`README.md` を同梱します。
+- Debug / Debug_DLL も GitHub Actions でビルドされますが、Releases の zip には含めません。自動更新は UI 付き（非サービス）の Release / Release_DLL 向けです。
+
 
 ## BonDriverProxyExとは
 オリジナルのテキストファイルをもとにMarkdown形式に変更しました。  
@@ -89,28 +111,71 @@ BONDRIVER=PT-T
 
 <br>
 
+## スクランブル解除 (B25 / B1 / B61)
+サーバー側とクライアント側の両方の ini で有効にした場合にだけ、サーバー側でスクランブル解除を行います（クライアント側 `B25` / `B61` は要求フラグとして送信されます）。
+
+### B25
+- サーバー側・クライアント側の `[OPTION] B25`（デフォルト 0）。`STRIP`（デフォルト 1）、`EMM`（デフォルト 0）、`MULTI2ROUND`（デフォルト 4）は `B25` 有効時のみ読み取ります。
+- `Release_DLL` / `Debug_DLL` では B25 を外部 DLL から読み込みます。埋め込み版（`Release` / `Debug`）では `BonDriverProxyEx/Cas/` の `cCasDecoder` が B25 と B1 のデコーダを使い分けます。
+- 埋め込み版のみ、以下の `[CardReader]` / `[CAS]` を読み取ります。
+
+```ini
+[CardReader]
+Dll=      ; WinSCard 互換 DLL（空なら OS の WinSCard）。相対パスは ini のあるフォルダ基準
+Name=     ; B-CAS カードリーダ名
+B1Name=   ; B1 用カードリーダ名
+
+[CAS]
+; ONID(16進4桁)TSID(16進4桁)=B25 または B1。FFFF はワイルドカード。未指定は B25
+;000AFFFF=B1
+```
+
+### B61（BS4K / BS8K の TLV / MMTS）
+- サーバー側・クライアント側の `[OPTION] B61`（デフォルト 0）。`Release` / `Release_DLL` / `Debug_DLL`（`USE_B61_DECODER_DLL` 構成）で有効です。`Debug` とサービス版（`*_SVC`）は対応していません。
+- `B61Decoder.dll` を `BonDriverProxyEx.exe` と同じフォルダに配置し、`CreateB61Decoder` で読み込みます。`B61` が有効な時だけ `B61_STRIP`（デフォルト 0、TLV の Null パケットを破棄）を読み取ります。
+
+## 自動更新
+UI 付き（非サービス）構成で、`BonDriverProxyEx.exe` の `[OPTION]` から読み取ります。
+
+```ini
+[OPTION]
+AUTO_UPDATE=1          ; 1: 自動で適用 / 0: 確認のみ / -1: 確認しない（デフォルト 1）
+UPDATE_CHECK_HOURS=6   ; 確認間隔（時間、デフォルト 6。0 以下は 24、上限は 24*365）
+```
+
+- 起動から 30 秒後、以降 `UPDATE_CHECK_HOURS` 時間ごとに GitHub の `stuayu/BonDriverProxyEx` の最新リリースを確認します。タスクトレイ右クリックメニューの「更新の確認」でも手動で確認できます。
+- 適用対象は、実行中のプラットフォームと構成に応じた `BonDriverProxyEx_x64|Win32_Release|Release_DLL.zip` で、Release の `digest`（`sha256:`）と一致したものだけです。起動に失敗した版は `.update.skip` に控え、次回以降は適用しません。ダウンロードと適用の経過は exe 隣の `.update.log` に記録します。
+- `AUTO_UPDATE=1` の場合、新版が見つかったら自動で適用します。接続中のクライアントがある間はダウンロードせず適用を保留し、接続が無くなったら適用します。手動で「更新」する場合は、接続中なら確認ダイアログを出します。
+- 適用時は古い exe / `B61Decoder.dll` を `.old` に退避して新しい版に差し替え、起動して設定を読み終えたことを合図（30 秒以内）を確認してから旧プロセスを終了します。合図が来なければ新しい版を終了して退避しておいた版に戻します。手動適用は接続があっても適用します（`force`）。
+- 更新直後に起動した版が 3 秒以内に待ち受けを開始できなければ、起動失敗として古い版（`.old`）に戻し直して再起動します（その版は `.update.skip` に控えます）。
+
+## タスクトレイと情報ウィンドウ
+- タスクトレイのアイコンを左クリックすると、タスクトレイのポップアップを開きます（もう一度クリックで閉じます）。ポップアップは 1 秒ごとに更新し、待ち受けアドレス、接続台数、更新状態を表示します。
+- ポップアップの接続一覧は、接続ごとの相手アドレス、BonDriver、チャンネル、信号レベル（dB）、受信レート（Mbps）、送信ドロップ数、破棄回数を表示します。接続はあるが一覧に出ない分は「選局前の接続」として台数を表示します。新版がある場合は「更新」ボタンを押せます。
+- タスクトレイのツールチップにも接続台数を 2 秒ごとに表示します。右クリックメニューからは情報ウィンドウの表示/非表示、ini の再読み込み、更新の確認、終了ができます。
+- 情報ウィンドウ（MainView）にも、接続ごとの信号レベル、受信レート、送信ドロップ数、破棄回数を表示します。クライアント側の `eGetClientInfo`（`Signal` / `Rx` / `SendDrop` / `Discard`）にも同じ値が出ます。
+
+## TS を捨てた時の記録 (drop.log)
+サーバー側（`BonDriverProxyEx`）とクライアント側（`BonDriver_Proxy`）で、TS を黙って捨てた箇所を、各モジュール（exe / dll）隣の `<モジュール名>.drop.log` に追記します。記録するのは、サーバ側・クライアント側の FIFO が満杯で落とした TS と、クライアントの TS キューが満杯で古い TS を落としたもので、1 サイトにつき最大 10 秒に 1 回だけ書き込みます。大きな `GetTsStream` の戻り値は 1.1.7.0 から分割して順に送るため、サイズ超過で捨てることはありません。
+
 ## サンプル
 クライアント用iniファイル: [BonDriver_Proxy_Sample.ini](./BonDriver_Proxy_Sample.ini)  
 サーバ用iniファイル: [BonDriverProxyEx_Sample](./BonDriverProxyEx_Sample.ini)  
 クライアント用BonDriver_Proxyリポジトリ(fork版): [BonDriverProxy](https://github.com/stuayu/BonDriverProxy)
 
 ## ビルド
-BonDriverProxyEx/aribb25 フォルダに[libaribb25](https://github.com/epgdatacapbon/libaribb25/tree/master/aribb25)をコピーの上  
-BonDriverProxyEx.slnからビルドできます。  
-（個人的にはRelease_DLLがお勧めです。）  
-[MEMO.txt](./MEMO.txt)も参照ください。
+Visual Studio の `BonDriverProxyEx.sln`（`v143`、Windows 10 SDK）からビルドできます。`.github/workflows/build.yml` の手順に合わせると、以下になります。
 
-### B61 (BS4K/BS8K) 複合
-`_DLL` 構成では `BonDriverProxyEx/B61Decoder/` の `B61DecoderAdapter` が
-同フォルダの `B61Decoder.dll` を `CreateB61Decoder` で読み込む
-（`IB61Decoder` は libaribb25 の `IB25Decoder` と同じ形）。
-サーバ側・クライアント側の INI に `B61=1` を設定すると有効になる。
-`B61Decoder.dll` のソースは private な
-[stuayu/B61Decoder](https://github.com/stuayu/B61Decoder) の `native/` で、
-GitHub Actions（`.github/workflows/build.yml`）が `_DLL` 構成だけ
-`stuayu/B61Decoder` を checkout → CMake ビルド → `Build` へ同梱する。
-これには `stuayu/B61Decoder` の読み取り権限を持つ PAT を
-`B61DECODER_TOKEN` という Secret として設定する必要がある。
+1. libaribb25 を取得する。GitHub Actions と同じ [`tsukumijima/libaribb25`](https://github.com/tsukumijima/libaribb25) のコミット `0676da1cb1e43792555e127a6c062363af7d35c7` を checkout し、その `aribb25` フォルダの中身を、このリポジトリの `BonDriverProxyEx/aribb25/` にコピーします。
+2. `Release` / `Release_DLL` / `Debug_DLL` では B61 用の `B61Decoder.dll` が必要です。GitHub Actions では private リポジトリ `stuayu/B61Decoder` の `native/` を CMake（`Visual Studio 18 2026`）でビルドし、`B61Decoder/build/<Debug|Release>/B61Decoder.dll` を `BonDriverProxyEx/<Platform>/<Configuration>/` にコピーします。`B61DECODER_TOKEN`（`stuayu/B61Decoder` の読み取り権限を持つ PAT）を Secret に設定する必要があります。
+
+構成の違いは `BonDriverProxyEx/BonDriverProxyEx.vcxproj` の定義で、以下が該当します。
+
+- `Debug` / `Release`：B25 埋め込み。`Release` は `USE_B61_DECODER_DLL`。
+- `Debug_DLL` / `Release_DLL`：`USE_B25_DECODER_DLL` と `USE_B61_DECODER_DLL`（B25 / B61 とも外部 DLL）。
+- `Debug_SVC` / `Release_SVC`：`BUILD_AS_SERVICE`（UI なし。自動更新・タスクトレイ・情報ウィンドウなし）。
+
+[MEMO.txt](./MEMO.txt) も参照ください。
 
 # 最後に
 こんな感じでしょうか？他にあるかな…  
@@ -126,6 +191,31 @@ LICENSE.txt参照。
 Jun/10/2014 unknown <unknown_@live.jp>
 
 ## 更新履歴
+- version 1.1.7.0 (Dec/31/2026)
+	- 自動更新を追加した（`AUTO_UPDATE` / `UPDATE_CHECK_HOURS`、起動失敗時は前の版へ戻る）
+	- タスクトレイのポップアップを追加した（接続台数・接続一覧・更新状態）
+	- TS を黙って捨てた箇所を `<モジュール名>.drop.log` に記録するようにした
+	- `GetTsStream` が大きなデータを返すと全部捨てていたのを、分割して順に送るようにした
+
+- version 1.1.6.9 (Dec/30/2026)
+	- 情報ウィンドウを Windows 11 風の描画に刷新した
+	- 情報ウィンドウの監視表示を追加した（信号・受信 Mbps・送信ドロップ・破棄）
+	- 情報ウィンドウの監視値の描画で解放済みの文字列を参照して落ちる不具合を修正した
+	- B1 対応（`[CardReader]` / `[CAS]`、tsukumijima 版 libaribb25）と B61（BS4K / BS8K）対応を追加した
+	- B25 モジュールの解放・排他・入力値の不具合を修正した
+	- チューナの使用枠とモジュールが解放されず、別チャンネルの選局が同じチューナになる不具合を修正した
+	- チャンネル名の表示に対応した
+	- サーバ側でクライアントのロック優先度を表示できるようにした
+
+- version 1.1.6.8 (Jan/27/2024)
+	- タスクバーのアイコンの色を指定できるようにした
+	- GitHub Actions でのビルド・公開に対応した
+
+- version 1.1.6.7 (Oct/29/2023)
+	- Debug ログを ProxyEx 起動中に参照できない問題を修正した
+	- ウィンドウ名を Infomation から実行ファイル名を表示するようにした
+	- DLL インポートの名前を追加した
+
 - version 1.1.6.6 (Aug/07/2016)
 	- サーバ側にクライアントの接続状況を確認できるコマンドを追加した
 
