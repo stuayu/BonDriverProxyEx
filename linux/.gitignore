@@ -5,3 +5,5 @@ BonDriver_Proxy.ini
 DummyBonDriver.so
 test/DummyBonDriver.so
 test/test_proxy
+test/test_route
+test/route_work/

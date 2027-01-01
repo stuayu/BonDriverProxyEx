@@ -1,0 +1,64 @@
+#!/usr/bin/env python3
+"""Publish names / type based routing: one server with a terrestrial only tuner and a
+multi tuner, several clients (one BonDriver_Proxy.so copy each)."""
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+from run_test import free_port, wait_listening, stop_server
+
+here = Path(__file__).resolve().parent
+root = here.parent
+work = here / "route_work"
+
+
+def main():
+    shutil.rmtree(work, ignore_errors=True)
+    work.mkdir()
+    port = free_port()
+    shutil.copy(root / "BonDriverProxyEx", work / "BonDriverProxyEx")
+    for name in ("DummyT1.so", "DummyM1.so"):
+        shutil.copy(here / "DummyBonDriver.so", work / name)
+    # the multi tuner comes first in the ini: terrestrial must still prefer the dedicated one
+    (work / "BonDriverProxyEx.ini").write_text(
+        "[OPTION]\nADDRESS=127.0.0.1\nPORT=%d\nB25=0\nB61=0\n"
+        "[BONDRIVER]\n00=Multi;DummyM1.so\n01=Terra;DummyT1.so\nDIR_PATH=\n[SYSTEM]\n"
+        "[PUBLISH]\nALL=GR,BS,CS\nTERR=GR\nNONE=J83B\n" % port)
+    for client, name in (("A", "TERR"), ("B", "ALL"), ("C", "ALL"), ("D", "ALL"), ("E", "NONE")):
+        shutil.copy(root / "BonDriver_Proxy.so", work / ("Client%s.so" % client))
+        (work / ("Client%s.ini" % client)).write_text(
+            "[OPTION]\nADDRESS=127.0.0.1\nPORT=%d\nBONDRIVER=%s\nB25=0\nB61=0\n" % (port, name))
+
+    srv = subprocess.Popen([str(work / "BonDriverProxyEx")], cwd=str(work),
+                           stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                           stderr=subprocess.STDOUT, text=True)
+    ok = False
+    try:
+        err = wait_listening(srv, port)
+        if err:
+            print("FAIL:", err)
+            return 1
+        try:
+            cli = subprocess.run([str(here / "test_route")], cwd=str(work), timeout=90,
+                                 stdin=subprocess.DEVNULL, capture_output=True, text=True)
+        except subprocess.TimeoutExpired as e:
+            out = e.stdout or ""
+            print(out if isinstance(out, str) else out.decode(errors="replace"))
+            print("FAIL: test_route timed out")
+            return 1
+        print(cli.stdout + cli.stderr, end="")
+        ok = cli.returncode == 0 and srv.poll() is None
+        print("PASS" if ok else "FAIL: exit %s, server %s" % (cli.returncode, srv.poll()))
+        return 0 if ok else 1
+    finally:
+        stop_server(srv)
+        if not ok:
+            log = work / "BonDriverProxyEx.ini.route.log"
+            if log.exists():
+                print(log.read_text(errors="replace"))
+            print(srv.stdout.read())
+
+
+if __name__ == "__main__":
+    sys.exit(main())

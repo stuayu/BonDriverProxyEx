@@ -8,7 +8,7 @@ TEST_TIMEOUT ?= 240
 
 all: BonDriverProxyEx BonDriver_Proxy.so
 
-BonDriverProxyEx: $(ROOT)/BonDriverProxyEx/BonDriverProxyEx.cpp
+BonDriverProxyEx: $(ROOT)/BonDriverProxyEx/BonDriverProxyEx.cpp $(ROOT)/BonDriverProxyEx/BonDriverProxyEx.h $(ROOT)/BonDriverProxyEx/Routing.h $(ROOT)/BonDriverProxyEx/RoutingServer.inl
 	$(CXX) $(CXXFLAGS) $(COMMON_FLAGS) $< -o $@ $(LDFLAGS)
 
 BonDriver_Proxy.so: $(ROOT)/BonDriver_Proxy/BonDriver_Proxy.cpp
@@ -16,8 +16,12 @@ BonDriver_Proxy.so: $(ROOT)/BonDriver_Proxy/BonDriver_Proxy.cpp
 
 # ---- end-to-end test ----
 TESTDIR := test
-test: BonDriverProxyEx BonDriver_Proxy.so $(TESTDIR)/DummyBonDriver.so $(TESTDIR)/test_proxy
+test: BonDriverProxyEx BonDriver_Proxy.so $(TESTDIR)/DummyBonDriver.so $(TESTDIR)/test_proxy $(TESTDIR)/test_route
 	timeout -k 10 $(TEST_TIMEOUT) python3 $(TESTDIR)/run_test.py
+	timeout -k 10 $(TEST_TIMEOUT) python3 $(TESTDIR)/run_route_test.py
+
+$(TESTDIR)/test_route: $(TESTDIR)/test_route.cpp
+	$(CXX) $(CXXFLAGS) $(COMMON_FLAGS) $< -o $@ $(LDFLAGS)
 
 $(TESTDIR)/DummyBonDriver.so: $(TESTDIR)/DummyBonDriver.cpp
 	$(CXX) $(CXXFLAGS) $(COMMON_FLAGS) -fPIC -shared $< -o $@ $(LDFLAGS)
@@ -26,6 +30,7 @@ $(TESTDIR)/test_proxy: $(TESTDIR)/test_proxy.cpp
 	$(CXX) $(CXXFLAGS) $(COMMON_FLAGS) $< -o $@ $(LDFLAGS)
 
 clean:
-	rm -f BonDriverProxyEx BonDriver_Proxy.so BonDriverProxyEx.ini BonDriver_Proxy.ini DummyBonDriver.so $(TESTDIR)/DummyBonDriver.so $(TESTDIR)/test_proxy
+	rm -f BonDriverProxyEx BonDriver_Proxy.so BonDriverProxyEx.ini BonDriver_Proxy.ini DummyBonDriver.so $(TESTDIR)/DummyBonDriver.so $(TESTDIR)/test_proxy $(TESTDIR)/test_route
+	rm -rf $(TESTDIR)/route_work
 
 .PHONY: all test clean

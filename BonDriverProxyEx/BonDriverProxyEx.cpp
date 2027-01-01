@@ -75,6 +75,8 @@ TCHAR g_szAppName[MAX_PATH];
 static HANDLE g_hRetryThread = NULL;
 static BOOL g_bRetryThreadRunning = FALSE;
 
+static void LoadRoutingSettings(const char *szIniPath);
+
 static int Init(HMODULE hModule)
 {
 	char szIniPath[MAX_PATH + 16] = { '\0' };
@@ -103,6 +105,8 @@ static int Init(HMODULE hModule)
 	if (hFile == INVALID_HANDLE_VALUE)
 		return -2;
 	CloseHandle(hFile);
+	strcpy(g_IniPath, szIniPath);
+	LoadRoutingSettings(szIniPath);
 
 	GetPrivateProfileStringA("OPTION", "ADDRESS", "127.0.0.1", g_Host, sizeof(g_Host), szIniPath);
 	GetPrivateProfileStringA("OPTION", "PORT", "1192", g_Port, sizeof(g_Port), szIniPath);
@@ -584,7 +588,15 @@ DWORD cProxyServerEx::Process()
 						else if (::strcmp(p, ":asc") == 0)	// 昇順
 							*p = '\0';
 					}
-					BOOL b = SelectBonDriver((LPCSTR)(pPh->m_pPacket->payload), 0);
+					BOOL b;
+					const stPublish *publish = (m_pIBon == NULL) ? FindPublish((LPCSTR)(pPh->m_pPacket->payload)) : NULL;
+					if (publish)
+					{
+						m_pRouteTable = RouteTable(*publish);
+						b = !m_pRouteTable->spaces.empty();
+					}
+					else
+						b = SelectBonDriver((LPCSTR)(pPh->m_pPacket->payload), 0);
 					if (b)
 						g_InstanceList.push_back(this);
 					makePacket(eSelectBonDriver, b);
@@ -594,7 +606,9 @@ DWORD cProxyServerEx::Process()
 
 			case eCreateBonDriver:
 			{
-				if (m_pIBon == NULL)
+				if (m_pIBon == NULL && m_pRouteTable)
+					makePacket(eCreateBonDriver, TRUE);	// the tuner is chosen at SetChannel
+				else if (m_pIBon == NULL)
 				{
 					BOOL bFind = FALSE;
 					for (auto pInstance : g_InstanceList)
@@ -636,6 +650,11 @@ DWORD cProxyServerEx::Process()
 
 			case eOpenTuner:
 			{
+				if (m_pRouteTable && m_pIBon == NULL)
+				{
+					makePacket(eOpenTuner, TRUE);
+					break;
+				}
 				BOOL bFind = FALSE;
 				{
 					for (auto pInstance : g_InstanceList)
@@ -661,6 +680,11 @@ DWORD cProxyServerEx::Process()
 
 			case eCloseTuner:
 			{
+				if (m_pRouteTable)
+				{
+					DetachTuner();
+					break;
+				}
 				BOOL bFind = FALSE;
 				for (auto pInstance : g_InstanceList)
 				{
@@ -731,7 +755,12 @@ DWORD cProxyServerEx::Process()
 					makePacket(eEnumTuningSpace, _T(""));
 				else
 				{
-					LPCTSTR p = EnumTuningSpace(::ntohl(*(DWORD *)(pPh->m_pPacket->payload)));
+					const DWORD dwSpaceNo = ::ntohl(*(DWORD *)(pPh->m_pPacket->payload));
+					LPCTSTR p = NULL;
+					if (!m_pRouteTable)
+						p = EnumTuningSpace(dwSpaceNo);
+					else if (dwSpaceNo < m_pRouteTable->spaces.size())
+						p = m_pRouteTable->spaces[dwSpaceNo].name.c_str();
 					if (p)
 						makePacket(eEnumTuningSpace, p);
 					else
@@ -746,7 +775,13 @@ DWORD cProxyServerEx::Process()
 					makePacket(eEnumChannelName, _T(""));
 				else
 				{
-					LPCTSTR p = EnumChannelName(::ntohl(*(DWORD *)(pPh->m_pPacket->payload)), ::ntohl(*(DWORD *)&(pPh->m_pPacket->payload[sizeof(DWORD)])));
+					const DWORD dwSpaceNo = ::ntohl(*(DWORD *)(pPh->m_pPacket->payload));
+					const DWORD dwChannelNo = ::ntohl(*(DWORD *)&(pPh->m_pPacket->payload[sizeof(DWORD)]));
+					LPCTSTR p = NULL;
+					if (!m_pRouteTable)
+						p = EnumChannelName(dwSpaceNo, dwChannelNo);
+					else if (const route::VChannel *vc = m_pRouteTable->find(dwSpaceNo, dwChannelNo))
+						p = vc->name.c_str();
 					if (p)
 						makePacket(eEnumChannelName, p);
 					else
@@ -764,6 +799,16 @@ DWORD cProxyServerEx::Process()
 					BYTE bChannelLock = pPh->m_pPacket->payload[sizeof(DWORD) * 2];
 					DWORD dwReqSpace = ::ntohl(*(DWORD *)(pPh->m_pPacket->payload));
 					DWORD dwReqChannel = ::ntohl(*(DWORD *)&(pPh->m_pPacket->payload[sizeof(DWORD)]));
+					if (m_pRouteTable)
+					{
+						const RouteResult result = RouteChannel(dwReqSpace, dwReqChannel, bChannelLock);
+						if (result != ROUTE_OK)
+						{
+							// no such channel / no tuner: report it and keep the connection
+							makePacket(eSetChannel2, (DWORD)((result == ROUTE_LOCKED) ? 0x01 : 0xff));
+							break;
+						}
+					}
 					if ((dwReqSpace == m_dwSpace) && (dwReqChannel == m_dwChannel))
 					{
 						// 既にリクエストされたチャンネルを選局済み
@@ -1242,7 +1287,6 @@ DWORD cProxyServerEx::Process()
 						::lstrcpyA(addr, "unknown host...");
 						port = 0;
 					}
-					std::vector<stDriver> &vstDriver = DriversMap.at(pInstance->m_pDriversMapKey);
 					{
 						float fSig = 0, fMbps = 0;
 						DWORD dwDrop = pInstance->dwSendDrop, dwDiscard = 0;
@@ -1254,7 +1298,7 @@ DWORD cProxyServerEx::Process()
 						char sigBuf[32], mbpsBuf[32];
 						::_snprintf(sigBuf, sizeof(sigBuf), "%.1f dB", fSig);
 						::_snprintf(mbpsBuf, sizeof(mbpsBuf), "%.2f Mbps", fMbps);
-						len = ::wsprintfA(buf, "%02d: [%s]:[%d]\r\n     [%s][%s] / space[%u] ch[%u] / Lock[%d] / Signal[%s] / Rx[%s] / SendDrop[%u] / Discard[%u]\n", num, addr, port, pInstance->m_pDriversMapKey, pInstance->m_strBonDriver, pInstance->m_dwSpace, pInstance->m_dwChannel, pInstance->m_bChannelLock, sigBuf, mbpsBuf, dwDrop, dwDiscard);
+						len = ::wsprintfA(buf, "%02d: [%s]:[%d]\r\n     [%s][%s] / space[%u] ch[%u] / Lock[%d] / Signal[%s] / Rx[%s] / SendDrop[%u] / Discard[%u]\n", num, addr, port, pInstance->m_pDriversMapKey ? pInstance->m_pDriversMapKey : "-", pInstance->m_strBonDriver ? pInstance->m_strBonDriver : "-", pInstance->m_dwSpace, pInstance->m_dwChannel, pInstance->m_bChannelLock, sigBuf, mbpsBuf, dwDrop, dwDiscard);
 					}
 					if ((size_t)len >= left)
 					{
@@ -2259,6 +2303,8 @@ const BOOL cProxyServerEx::SetLnbPower(const BOOL bEnable)
 		b = m_pIBon3->SetLnbPower(bEnable);
 	return b;
 }
+
+#include "RoutingServer.inl"
 
 #if defined(HAVE_UI) || defined(BUILD_AS_SERVICE)
 struct HostInfo{

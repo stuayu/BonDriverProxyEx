@@ -15,6 +15,10 @@
 #include <algorithm>
 #include "Common.h"
 #include "IBonDriver3.h"
+#include <map>
+#include <vector>
+#include <cstdarg>
+#include "Routing.h"
 #ifdef USE_B25_DECODER_DLL
 #include "B25Decoder/IB25Decoder.h"
 #include "B25Decoder/B25DecoderAdapter.h"
@@ -78,6 +82,19 @@ struct stDriver {
 };
 static std::unordered_map<char *, std::vector<stDriver> > DriversMap;
 
+
+////////////////////////////////////////////////////////////////////////////////
+
+// [PUBLISH] (see RoutingServer.inl)
+struct stPublish {
+	std::string name;
+	unsigned kinds;
+};
+static std::vector<stPublish> g_Publish;
+static std::map<char *, route::Group> g_GroupInfo;
+static std::map<std::string, std::shared_ptr<const route::Table> > g_TableCache;
+static char g_IniPath[MAX_PATH + 16];
+static char g_RouteLogPath[MAX_PATH + 32];
 
 ////////////////////////////////////////////////////////////////////////////////
 
@@ -183,6 +200,16 @@ private:
 	BOOL SelectBonDriver(LPCSTR p, BYTE bChannelLock);
 	IBonDriver *CreateBonDriver();
 	static void FreeUnusedDrivers();
+
+	// publish names
+	enum RouteResult { ROUTE_OK, ROUTE_NO_CHANNEL, ROUTE_NO_TUNER, ROUTE_LOCKED };
+	std::shared_ptr<const route::Table> m_pRouteTable;	// NULL unless a publish name was selected
+	static const stPublish *FindPublish(const char *name);
+	static const route::Group *GroupInfo(char *key);
+	static std::shared_ptr<const route::Table> RouteTable(const stPublish &publish);
+	void DetachTuner();
+	int ScoreCandidate(const route::Candidate &c, BYTE bChannelLock);
+	RouteResult RouteChannel(DWORD &space, DWORD &channel, BYTE bChannelLock);
 
 	// IBonDriver
 	const BOOL OpenTuner(void);
