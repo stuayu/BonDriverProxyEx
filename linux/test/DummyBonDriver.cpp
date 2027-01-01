@@ -48,6 +48,12 @@ public:
         ++counter_;
         *ppDst = buf;
         *pdwSize = 188;
+        if (modelOf()) {    // routing/load tests: a broadcast-like data rate (500 packets per call)
+            static thread_local BYTE chunk[188 * 500];
+            for (int i = 0; i < 500; ++i) std::memcpy(chunk + 188 * i, buf, 188);
+            *ppDst = chunk;
+            *pdwSize = sizeof(chunk);
+        }
         *pdwRemain = 0;
         return TRUE;
     }

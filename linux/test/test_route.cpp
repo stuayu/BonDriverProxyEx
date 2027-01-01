@@ -43,10 +43,19 @@ bool receives(IBonDriver3 *d, char model, int space, int channel) {
     return false;
 }
 
+// "test_route hold": keep receiving until killed
+int hold() {
+    IBonDriver3 *d = load('A');
+    if (!d || !d->OpenTuner() || !d->SetChannel(0, 0)) return 1;
+    std::printf("ready\n");
+    for (;;) std::this_thread::sleep_for(std::chrono::seconds(1));
+}
+
 } // namespace
 
-int main() {
+int main(int argc, char **argv) {
     std::setvbuf(stdout, nullptr, _IONBF, 0);
+    if (argc > 1) return hold();
     IBonDriver3 *a = load('A'), *b = load('B'), *c = load('C'), *d = load('D'), *e = load('E');
     if (!a || !b || !c || !d) { std::printf("FAIL: load\n"); return 1; }
 

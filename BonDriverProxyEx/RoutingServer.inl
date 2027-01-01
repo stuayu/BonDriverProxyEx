@@ -2,6 +2,8 @@
 // A client that selects a publish name has no tuner until it selects a channel.
 // ASCII only. Every function here must be called while holding g_Lock.
 
+static void RouteLog(const char *fmt, ...);
+
 static void LoadRoutingSettings(const char *szIniPath)
 {
 	static char buf[16384];
@@ -11,6 +13,7 @@ static void LoadRoutingSettings(const char *szIniPath)
 	strncpy(g_RouteLogPath, szIniPath, sizeof(g_RouteLogPath) - 16);
 	g_RouteLogPath[sizeof(g_RouteLogPath) - 16] = '\0';
 	strcat(g_RouteLogPath, ".route.log");
+	remove(g_RouteLogPath);	// one log per run
 
 	buf[0] = buf[1] = '\0';
 	GetPrivateProfileSectionA("PUBLISH", buf, sizeof(buf), szIniPath);
@@ -22,9 +25,18 @@ static void LoadRoutingSettings(const char *szIniPath)
 		std::string name(p, eq - p);
 		while (!name.empty() && (name.back() == ' ' || name.back() == '\t'))
 			name.pop_back();
-		const unsigned kinds = route::parseKinds(eq + 1);
-		if (!name.empty() && kinds)
-			g_Publish.push_back({ name, kinds });
+		std::string unknown;
+		const unsigned kinds = route::parseKinds(eq + 1, &unknown);
+		if (!unknown.empty())
+			RouteLog("warning: [PUBLISH] %s: unknown kind \"%s\"", name.c_str(), unknown.c_str());
+		if (name.empty())
+			continue;
+		if (!kinds)
+		{
+			RouteLog("warning: [PUBLISH] %s: no kind, ignored", name.c_str());
+			continue;
+		}
+		g_Publish.push_back({ name, kinds });
 	}
 }
 
@@ -63,7 +75,10 @@ const route::Group *cProxyServerEx::GroupInfo(char *key)
 	group.key = key;
 	char type[256];
 	GetPrivateProfileStringA("TYPE", key, "", type, sizeof(type), g_IniPath);
-	group.type = route::parseKinds(type);
+	std::string unknown;
+	group.type = route::parseKinds(type, &unknown);
+	if (!unknown.empty())
+		RouteLog("warning: [TYPE] %s: unknown kind \"%s\"", key, unknown.c_str());
 
 	auto enumerate = [&group](IBonDriver2 *p)
 	{
@@ -158,8 +173,14 @@ std::shared_ptr<const route::Table> cProxyServerEx::RouteTable(const stPublish &
 		else
 			complete = false;
 	}
+	for (const auto *g : groups)
+		if (route::equalsNoCase(g->key, publish.name.c_str()))
+			RouteLog("warning: publish name %s hides the group of the same name", publish.name.c_str());
 	std::shared_ptr<const route::Table> table =
 		std::make_shared<const route::Table>(route::buildTable(groups, publish.kinds));
+	if (table->spaces.empty())
+		RouteLog("warning: publish %s: no tuner can receive %s, connections will be refused",
+			publish.name.c_str(), route::kindsText(publish.kinds).c_str());
 	RouteLog("publish %s: %s, %zu spaces", publish.name.c_str(),
 		route::kindsText(publish.kinds).c_str(), table->spaces.size());
 	if (complete)

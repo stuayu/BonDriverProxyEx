@@ -7,3 +7,5 @@ test/DummyBonDriver.so
 test/test_proxy
 test/test_route
 test/route_work/
+BonDriverProxyEx.asan
+test/test_stress

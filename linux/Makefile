@@ -29,8 +29,18 @@ $(TESTDIR)/DummyBonDriver.so: $(TESTDIR)/DummyBonDriver.cpp
 $(TESTDIR)/test_proxy: $(TESTDIR)/test_proxy.cpp
 	$(CXX) $(CXXFLAGS) $(COMMON_FLAGS) $< -o $@ $(LDFLAGS)
 
+$(TESTDIR)/test_stress: $(TESTDIR)/test_stress.cpp
+	$(CXX) $(CXXFLAGS) $(COMMON_FLAGS) $< -o $@ $(LDFLAGS)
+
+# load test; "make BonDriverProxyEx.asan" first to run the server under AddressSanitizer
+stress: BonDriverProxyEx BonDriver_Proxy.so $(TESTDIR)/DummyBonDriver.so $(TESTDIR)/test_stress
+	timeout -k 10 900 python3 $(TESTDIR)/run_stress_test.py 60 5
+
+BonDriverProxyEx.asan: BonDriverProxyEx
+	$(CXX) $(CXXFLAGS) $(COMMON_FLAGS) -fsanitize=address -fno-omit-frame-pointer $(ROOT)/BonDriverProxyEx/BonDriverProxyEx.cpp -o $@ $(LDFLAGS)
+
 clean:
-	rm -f BonDriverProxyEx BonDriver_Proxy.so BonDriverProxyEx.ini BonDriver_Proxy.ini DummyBonDriver.so $(TESTDIR)/DummyBonDriver.so $(TESTDIR)/test_proxy $(TESTDIR)/test_route
+	rm -f BonDriverProxyEx BonDriverProxyEx.asan $(TESTDIR)/test_stress BonDriver_Proxy.so BonDriverProxyEx.ini BonDriver_Proxy.ini DummyBonDriver.so $(TESTDIR)/DummyBonDriver.so $(TESTDIR)/test_proxy $(TESTDIR)/test_route
 	rm -rf $(TESTDIR)/route_work
 
-.PHONY: all test clean
+.PHONY: all test stress clean

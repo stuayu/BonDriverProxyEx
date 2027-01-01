@@ -36,14 +36,15 @@ inline bool equalsNoCase(const char *a, const char *b)
 	return *a == *b;
 }
 
-// "GR,BS" -> bit mask. Words that are not a kind are appended to *unknown.
+// "GR,BS" -> bit mask. ";" or "#" starts a comment (Windows keeps it in the value). Words that are not a kind are appended to *unknown.
 inline unsigned parseKinds(const char *s, std::string *unknown = nullptr)
 {
 	unsigned mask = 0;
 	std::string word;
 	for (;; ++s)
 	{
-		if (*s == ',' || *s == '\0')
+		const bool end = (*s == '\0' || *s == ';' || *s == '#');
+		if (*s == ',' || end)
 		{
 			if (!word.empty())
 			{
@@ -57,7 +58,7 @@ inline unsigned parseKinds(const char *s, std::string *unknown = nullptr)
 					*unknown += (unknown->empty() ? "" : ",") + word;
 				word.clear();
 			}
-			if (*s == '\0')
+			if (end)
 				return mask;
 		}
 		else if (*s != ' ' && *s != '\t')
