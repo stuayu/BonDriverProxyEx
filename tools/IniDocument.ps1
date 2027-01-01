@@ -147,18 +147,55 @@ function Set-IniValue($Doc, [string]$Section, [string]$Key, [string]$Value) {
 
 # セクションの項目をまとめて置き換える。$Keep の項目とコメントは残し、
 # キーと値が変わらない項目は元の行をそのまま使う。
-function Set-IniList($Doc, [string]$Section, [object[]]$Entries, [string[]]$Keep = @()) {
+# 項目の前にあるコメントと空行は、その項目と一緒に動かす ($Id が同じ項目を対応させる)。
+function Set-IniList($Doc, [string]$Section, [object[]]$Entries, [string[]]$Keep = @(), [scriptblock]$Id = { param($e) $e.Key }) {
     $old = @(Get-IniEntries $Doc $Section | Where-Object { $Keep -notcontains $_.Key })
-    if ($old.Count -eq 0 -and $Entries.Count -eq 0) { return }
-    $new = New-Object 'System.Collections.Generic.List[string]'
-    foreach ($entry in $Entries) {
-        $same = @($old | Where-Object { $_.Key -ieq $entry.Key -and $_.Value -ceq $entry.Value })
-        if ($same.Count -gt 0) { $new.Add($Doc.Lines[$same[0].Index]) } else { $new.Add("$($entry.Key)=$($entry.Value)") }
+    if ($old.Count -eq 0) {
+        if ($Entries.Count -eq 0) { return }
+        $range = Add-IniSection $Doc $Section
+        $at = Get-IniAppendIndex $Doc $range
+        foreach ($entry in $Entries) { $Doc.Lines.Insert($at, "$($entry.Key)=$($entry.Value)"); $at++ }
+        return
     }
-    $range = Add-IniSection $Doc $Section
-    $at = if ($old.Count -gt 0) { $old[0].Index } else { Get-IniAppendIndex $Doc $range }
-    for ($i = $old.Count - 1; $i -ge 0; $i--) { $Doc.Lines.RemoveAt($old[$i].Index) }
-    $Doc.Lines.InsertRange($at, $new)
+    # 新しい項目ごとに、元のどの項目だったかを決める。名前が変わったものは残り同士を順に対応させる
+    $from = New-Object int[] $Entries.Count
+    $used = New-Object bool[] $old.Count
+    for ($j = 0; $j -lt $Entries.Count; $j++) {
+        $from[$j] = -1
+        for ($i = 0; $i -lt $old.Count; $i++) {
+            if (-not $used[$i] -and (& $Id $old[$i]) -ieq (& $Id $Entries[$j])) { $from[$j] = $i; $used[$i] = $true; break }
+        }
+    }
+    $i = 0
+    for ($j = 0; $j -lt $Entries.Count; $j++) {
+        if ($from[$j] -ge 0) { continue }
+        while ($i -lt $old.Count -and $used[$i]) { $i++ }
+        if ($i -lt $old.Count) { $from[$j] = $i; $used[$i] = $true }
+    }
+    # 最初の項目より前の説明は動かさない
+    $first = $old[0].Index
+    $above = @()
+    for ($i = 0; $i -lt $old.Count; $i++) {
+        $lines = @()
+        if ($i -gt 0) { for ($n = $old[$i - 1].Index + 1; $n -lt $old[$i].Index; $n++) { $lines += $Doc.Lines[$n] } }
+        $above += , $lines
+    }
+    # 消した項目の前にあった行は、次に残る項目の前に置く
+    $orphan = @()
+    for ($i = 0; $i -lt $old.Count; $i++) {
+        if ($used[$i]) { $above[$i] = @($orphan) + @($above[$i]); $orphan = @() } else { $orphan += $above[$i] }
+    }
+    $new = New-Object 'System.Collections.Generic.List[string]'
+    for ($j = 0; $j -lt $Entries.Count; $j++) {
+        $entry = $Entries[$j]
+        $i = $from[$j]
+        if ($i -ge 0) { foreach ($l in $above[$i]) { $new.Add($l) } }
+        if ($i -ge 0 -and $old[$i].Key -ieq $entry.Key -and $old[$i].Value -ceq $entry.Value) { $new.Add($Doc.Lines[$old[$i].Index]) }
+        else { $new.Add("$($entry.Key)=$($entry.Value)") }
+    }
+    foreach ($l in $orphan) { $new.Add($l) }
+    $Doc.Lines.RemoveRange($first, $old[$old.Count - 1].Index - $first + 1)
+    $Doc.Lines.InsertRange($first, $new)
 }
 
 # ---- 画面で扱う形との変換 ----
@@ -199,7 +236,9 @@ function Set-TunerGroups($Doc, [object[]]$Groups) {
         $g = $Groups[$i]
         $entries += @{ Key = '{0:D2}' -f $i; Value = (@($g.Name) + @($g.Drivers)) -join ';' }
     }
-    Set-IniList $Doc 'BONDRIVER' $entries @('DIR_PATH')
+    # 番号でないキー (DIR_PATH や知らない項目) は残す
+    $keep = @(Get-IniEntries $Doc 'BONDRIVER' | Where-Object { $_.Key -notmatch '^\d\d$' } | ForEach-Object { $_.Key })
+    Set-IniList $Doc 'BONDRIVER' $entries $keep { param($e) ($e.Value -split ';')[0] }
     $types = @($Groups | Where-Object { $_.Type } | ForEach-Object { @{ Key = $_.Name; Value = $_.Type } })
     Set-IniList $Doc 'TYPE' $types
 }

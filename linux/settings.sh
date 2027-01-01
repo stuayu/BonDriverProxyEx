@@ -127,9 +127,10 @@ del_key() {
 }
 
 # BONDRIVER のグループ行だけを、ENTRIES ファイルの内容に置き換えます。
-# それ以外の行（コメント・空白行・DIR_PATH・未知のキー）はそのまま残します。
+# コメントや空行は、直後のグループ行と一緒に動かします (グループ名で対応させます)。
 rebuild_groups() {
     ENTRIES="$1" awk "$AWK_COMMON"'
+        function gname(l,   v) { v = valof(l); sub(/;.*/, "", v); return v }
         BEGIN {
             while ((getline el < ENVIRON["ENTRIES"]) > 0) elist[++n] = el
         }
@@ -140,14 +141,35 @@ rebuild_groups() {
                 if (insec) { seen = 1; last = NR }
             } else if (insec && entry($0)) {
                 last = NR
-                if (keyof($0) ~ /^[0-9][0-9]$/) { group[NR] = 1; if (!first) first = NR }
+                if (keyof($0) ~ /^[0-9][0-9]$/) { at[++m] = NR }
             }
         }
         END {
-            for (i = 1; i <= NR; i++) {
-                if (i == first) for (j = 1; j <= n; j++) print elist[j]
-                if (!group[i]) print line[i]
-                if (!first && seen && i == last) for (j = 1; j <= n; j++) print elist[j]
+            for (j = 1; j <= n; j++)
+                for (i = 1; i <= m; i++)
+                    if (!used[i] && gname(line[at[i]]) == gname(elist[j])) { from[j] = i; used[i] = 1; break }
+            i = 1
+            for (j = 1; j <= n; j++) {
+                if (from[j]) continue
+                while (i <= m && used[i]) i++
+                if (i <= m) { from[j] = i; used[i] = 1 }
+            }
+            # 消したグループの前の行は、次に残るグループの前に置く
+            orphan = ""
+            for (i = 1; i <= m; i++) {
+                text = ""
+                if (i > 1) for (r = at[i - 1] + 1; r < at[i]; r++) text = text line[r] "\n"
+                if (used[i]) { above[i] = orphan text; orphan = "" } else orphan = orphan text
+            }
+            for (r = 1; r <= NR; r++) {
+                if (m && r == at[1]) {
+                    for (j = 1; j <= n; j++) { if (from[j]) printf "%s", above[from[j]]; print elist[j] }
+                    printf "%s", orphan
+                    r = at[m]
+                    continue
+                }
+                print line[r]
+                if (!m && seen && r == last) for (j = 1; j <= n; j++) print elist[j]
             }
             if (!seen) { print "[BONDRIVER]"; for (j = 1; j <= n; j++) print elist[j] }
         }

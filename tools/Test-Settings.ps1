@@ -90,6 +90,21 @@ try {
 
     Check ((Test-IniName 'PT') -eq '' -and (Test-IniName 'a;b') -ne '' -and (Test-IniName '') -ne '' -and (Test-IniName ' x') -ne '') '名前の検査'
 
+    # 項目の間のコメントは、その項目と一緒に動く
+    $body = '[BONDRIVER]', '; 節の説明', '00=A;a.dll', '; Bの説明', '01=B;b.dll', '', '; Cの説明', '02=C;c.dll', 'OTHER=1', '; 末尾'
+    $doc = ConvertFrom-IniText (($body -join "`r`n") + "`r`n")
+    $g = @(Get-TunerGroups $doc)
+    $g[1].Name = 'B2'
+    Set-TunerGroups $doc $g
+    $want = $body.Clone(); $want[4] = '01=B2;b.dll'
+    Check (($doc.Lines -join '|') -ceq ($want -join '|')) '名前を変えた行だけが変わる'
+    $g = @(Get-TunerGroups $doc)
+    Set-TunerGroups $doc @($g[2], $g[0], $g[1])
+    Check (($doc.Lines -join '|') -ceq ('[BONDRIVER]', '; 節の説明', '', '; Cの説明', '00=C;c.dll', '01=A;a.dll', '; Bの説明', '02=B2;b.dll', 'OTHER=1', '; 末尾' -join '|')) '並べ替えるとコメントも動く'
+    $g = @(Get-TunerGroups $doc)
+    Set-TunerGroups $doc @($g[0], $g[2])
+    Check (($doc.Lines -join '|') -ceq ('[BONDRIVER]', '; 節の説明', '', '; Cの説明', '00=C;c.dll', '; Bの説明', '01=B2;b.dll', 'OTHER=1', '; 末尾' -join '|')) '削除してもほかのコメントは残る'
+
     # ないセクションの追加
     $doc = ConvertFrom-IniText "[BONDRIVER]`r`n"
     Set-TunerGroups $doc @([pscustomobject]@{ Name = 'G'; Drivers = @('a.dll'); Type = '' })

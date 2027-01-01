@@ -121,4 +121,12 @@ awk '/^\[OPTION\]/ { o = 1 } /^PORT=2002$/ { p = o } END { exit !p }' "$D8/test.
 grep -q '^02=Keep;' "$D8"/test.ini.bak-????????-?????? || fail '最初の控えが元の内容ではありません'
 printf 'ok: コメントと番号と控え\n'
 
+# --- 9. グループの間のコメントは、そのグループと一緒に残る ---
+D9="$TMP/t9"; mkdir -p "$D9"
+printf '%s\n' '[BONDRIVER]' '; head' '00=A;a.so' '; about B' '01=B;b.so' '; about C' '02=C;c.so' 'OTHER=1' > "$D9/test.ini"
+make_dummy_drivers "$D9"
+printf '%s\n' '1' '3' '1' '2' 'D' '1' '0' '6' '0' | timeout 10 bash "$SCRIPT_DIR/settings.sh" "$D9/test.ini" > "$D9/out.log" 2>&1 || fail '9 の実行に失敗しました'
+printf '%s\n' '[BONDRIVER]' '; head' '; about B' '00=B;b.so' '; about C' '01=C;c.so' '02=D;BonDriver_A.so' 'OTHER=1' | diff - "$D9/test.ini" > /dev/null || fail 'コメントの位置が崩れています'
+printf 'ok: グループ間のコメント\n'
+
 printf '%s\n' 'settings tests passed'
