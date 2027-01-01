@@ -1,5 +1,10 @@
 #define _CRT_SECURE_NO_WARNINGS
 #include "BonDriver_Proxy.h"
+#ifdef __linux__
+#define BDP_SEND_FLAGS MSG_NOSIGNAL	// a closed peer must be an error, not SIGPIPE
+#else
+#define BDP_SEND_FLAGS 0
+#endif
 
 #if _DEBUG
 #define DETAILLOG	0
@@ -469,7 +474,7 @@ DWORD WINAPI cProxyClient::Sender(LPVOID pv)
 			char *p = (char *)(pPh->m_pPacket);
 			while (left > 0)
 			{
-				int len = ::send(pProxy->m_s, p, left, 0);
+				int len = ::send(pProxy->m_s, p, left, BDP_SEND_FLAGS);
 				if (len <= 0)
 				{
 					pProxy->m_Error.Set();
