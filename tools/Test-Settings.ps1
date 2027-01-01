@@ -3,6 +3,12 @@ $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'IniDocument.ps1')
 $script:failed = 0
 
+# 日本語版 Windows の動きを、ほかの言語の Windows (CI) でも確かめる
+function Get-AnsiEncoding {
+    try { [Text.Encoding]::RegisterProvider([Text.CodePagesEncodingProvider]::Instance) } catch { }
+    [Text.Encoding]::GetEncoding(932)
+}
+
 function Check($Condition, [string]$What) {
     if (-not $Condition) { Write-Host "FAIL: $What"; $script:failed++ }
 }
@@ -62,6 +68,12 @@ try {
     Set-IniValue $doc 'OPTION' 'PORT' '2002'; $third = Save-IniDocument $doc $file
     Check ($second -ne $backup -and $third -ne $second) '続けて保存しても控えは別の名前'
     Check (([IO.File]::ReadAllBytes($backup) -join ',') -eq ($ansi.GetBytes($text) -join ',')) '最初の控えは残る'
+
+    $bad = Copy-IniDocument $doc
+    $bad.Lines.Add('; ' + [char]::ConvertFromUtf32(0x1F4FA))
+    $refused = $false
+    try { [void](Save-IniDocument $bad $file) } catch { $refused = $true }
+    Check $refused '表せない文字があれば保存しない'
 
     # 文字コード
     $utf8 = Join-Path $work 'u.ini'
