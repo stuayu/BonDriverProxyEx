@@ -463,7 +463,7 @@ private:
         uint64_t t0 = carriers_[0].frames[pick].arrival;
         last_tried_valid_ = true;
         last_tried_ = t0;
-        std::vector<std::vector<std::size_t>> near;
+        std::vector<std::vector<std::size_t>> nearby;
         for (std::size_t ci = 1; ci < carriers_.size(); ++ci) {
             std::vector<std::size_t> v;
             for (std::size_t i : lists[ci]) {
@@ -471,33 +471,33 @@ private:
                 bool in_window = (t <= t0 && t0 - t <= ALIGN_WINDOW_MS) || (t > t0 && t - t0 <= ALIGN_WINDOW_MS);
                 if (in_window) v.push_back(i);
             }
-            near.push_back(std::move(v));
+            nearby.push_back(std::move(v));
         }
-        if (std::any_of(near.begin(), near.end(), [](const auto& l) { return l.empty(); })) { trim(); return; }
+        if (std::any_of(nearby.begin(), nearby.end(), [](const auto& l) { return l.empty(); })) { trim(); return; }
 
         bool have_best = false;
         std::size_t best_good = 0, best_bad = 0;
         std::vector<std::size_t> best_starts;
-        std::vector<std::size_t> idx(near.size(), 0);
+        std::vector<std::size_t> idx(nearby.size(), 0);
         while (true) {
             std::vector<std::size_t> starts;
             starts.push_back(pick);
-            for (std::size_t ci = 0; ci < near.size(); ++ci) starts.push_back(near[ci][idx[ci]]);
+            for (std::size_t ci = 0; ci < nearby.size(); ++ci) starts.push_back(nearby[ci][idx[ci]]);
             auto sc = score(starts);
             if (!have_best || static_cast<int64_t>(sc.first) - static_cast<int64_t>(sc.second) >
                                static_cast<int64_t>(best_good) - static_cast<int64_t>(best_bad)) {
                 have_best = true; best_good = sc.first; best_bad = sc.second; best_starts = starts;
             }
-            if (near.empty()) break;
+            if (nearby.empty()) break;
             std::size_t ci = 0;
             while (true) {
-                if (ci == near.size()) break;
+                if (ci == nearby.size()) break;
                 ++idx[ci];
-                if (idx[ci] < near[ci].size()) break;
+                if (idx[ci] < nearby[ci].size()) break;
                 idx[ci] = 0;
                 ++ci;
             }
-            if (ci == near.size()) break;
+            if (ci == nearby.size()) break;
         }
         if (have_best && best_good >= MIN_GOOD_LINKS && best_bad * 10 <= best_good) {
             for (std::size_t ci = 0; ci < best_starts.size(); ++ci) {
