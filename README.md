@@ -415,6 +415,8 @@ Windows では、exe と同じフォルダーにある `設定.bat` をダブル
 「検査する」はサーバーの `--check` をそのまま使います。保存すると、元の内容を `ini 名.bak-日時` に残します。コメントと、画面にない項目は変わりません。
 Windows PowerShell 5.1 か PowerShell 7 で動きます。自動更新は exe と DLL だけを入れ替えるので、更新で使い始めた場合は、リリースの zip から `設定.bat`、`Settings.ps1`、`IniDocument.ps1` を exe の場所にコピーしてください。
 
+Linux では `linux/settings.sh` を実行すると、端末のメニューで同じ項目を編集できます (引数で ini を指定できます。省略すると、スクリプトと同じ場所の `BonDriverProxyEx.ini`)。
+
 ## Linux (開発中)
 
 画面なしのサーバー `BonDriverProxyEx` と、クライアント `BonDriver_Proxy.so` をビルドできます。ini の書き方は Windows と同じです。

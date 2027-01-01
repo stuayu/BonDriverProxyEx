@@ -17,6 +17,7 @@ BonDriver_Proxy.so: $(ROOT)/BonDriver_Proxy/BonDriver_Proxy.cpp
 # ---- end-to-end test ----
 TESTDIR := test
 test: BonDriverProxyEx BonDriver_Proxy.so $(TESTDIR)/DummyBonDriver.so $(TESTDIR)/test_proxy $(TESTDIR)/test_route $(TESTDIR)/test_inicheck $(TESTDIR)/test_bond $(TESTDIR)/test_tsmfbond
+	bash $(TESTDIR)/test_settings.sh
 	$(TESTDIR)/test_tsmfbond
 	$(TESTDIR)/test_inicheck $(ROOT)/BonDriverProxyEx_Sample.ini
 	timeout -k 10 $(TEST_TIMEOUT) python3 $(TESTDIR)/run_test.py
