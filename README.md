@@ -403,6 +403,18 @@ BonDriverProxyEx.exe --check 別の.ini   ; 指定した ini を検査
 - PowerShell では `.\BonDriverProxyEx.exe --check | Out-String` のようにパイプすると、結果と終了コードを受け取れます。
 - サーバーの起動時と「ini再読み込み」でも検査します。問題があれば通知を出し、`<ini名>.check.log` に書きます。起動は止めません。
 
+## 設定画面 (開発中)
+
+Windows では、exe と同じフォルダーにある `設定.bat` をダブルクリックすると、ini を画面で編集できます。
+
+- チューナー: グループの追加と削除、フォルダーにある BonDriver の登録
+- 公開名: 配る放送の種類をチェックで選択
+- 8K: 搬送波と、受けるグループの指定
+- 詳細: 待ち受けアドレス、ポート、スクランブル解除、自動更新、優先度
+
+「検査する」はサーバーの `--check` をそのまま使います。保存すると、元の内容を `ini 名.bak-日時` に残します。コメントと、画面にない項目は変わりません。
+Windows PowerShell 5.1 か PowerShell 7 で動きます。自動更新は exe と DLL だけを入れ替えるので、更新で使い始めた場合は、リリースの zip から `設定.bat`、`Settings.ps1`、`IniDocument.ps1` を exe の場所にコピーしてください。
+
 ## Linux (開発中)
 
 画面なしのサーバー `BonDriverProxyEx` と、クライアント `BonDriver_Proxy.so` をビルドできます。ini の書き方は Windows と同じです。

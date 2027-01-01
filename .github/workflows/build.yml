@@ -75,6 +75,15 @@ jobs:
           cmake -S ./B61Decoder/native -B ./B61Decoder/build -G "Visual Studio 18 2026" -A ${{ matrix.platform }}
           cmake --build ./B61Decoder/build --config $env:B61_BUILD_TYPE
 
+      - name: 設定画面の試験
+        if: matrix.configuration == 'Release' && matrix.platform == 'x64'
+        shell: pwsh
+        run: |
+          foreach ($ps in 'powershell', 'pwsh') {
+            & $ps -NoProfile -ExecutionPolicy Bypass -File ./BonDriverProxyEx/tools/Test-Settings.ps1
+            if ($LASTEXITCODE -ne 0) { throw "$ps で設定画面の試験に失敗しました" }
+          }
+
       - name: Add msbuild to PATH
         uses: microsoft/setup-msbuild@v2
 
@@ -96,6 +105,8 @@ jobs:
           }
           mkdir Build
           copy -R ./${{ matrix.platform }}/${{ matrix.configuration }} ./Build
+          # 設定画面は exe と同じフォルダーに置く
+          copy ./tools/* ./Build/${{ matrix.configuration }}/ -Exclude Test-Settings.ps1
           copy BonDriver_Proxy_Sample.ini ./Build
           copy BonDriverProxyEx_Sample.ini ./Build
           copy LICENSE.txt ./Build
