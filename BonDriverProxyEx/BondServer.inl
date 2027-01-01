@@ -340,6 +340,21 @@ class cProxyServerEx::cBondDriver : public IBonDriver3 {
 		}
 	}
 
+	// where the data was lost: what every carrier delivered since the last report
+	static void ReportCarriers(const stState &st, const tsmf::BondCombiner &comb, std::vector<unsigned long long> &bytes, DWORD elapsed)
+	{
+		const tsmf::BondStats s = comb.stats();
+		for (size_t i = 0; i < bytes.size(); ++i)
+		{
+			const tsmf::CarrierStats &c = s.carriers[i];	// combiner order = carrier_sequence
+			RouteLog("bond %s: carrier %u of %u: %.1f Mbps in, frames %llu ok / %llu short / %llu dropped, sync lost %llu",
+				st.def.name.c_str(), (unsigned)(i + 1), (unsigned)bytes.size(), elapsed ? bytes[i] * 8.0 / 1000.0 / elapsed : 0.0,
+				(unsigned long long)c.complete_frames, (unsigned long long)c.incomplete_frames,
+				(unsigned long long)c.discarded_frames, (unsigned long long)c.sync_losses);
+			bytes[i] = 0;
+		}
+	}
+
 	// Returns when the carriers have to be tuned again (or on stop).
 	static void Receive(stState &st, std::vector<stMember> &members)
 	{
@@ -351,6 +366,7 @@ class cProxyServerEx::cBondDriver : public IBonDriver3 {
 		bool ordered = false, realigned = false, produced = false;
 		DWORD lastOutput = ::GetTickCount(), lastReport = lastOutput;
 		unsigned reported = 0;							// resyncs already logged
+		std::vector<unsigned long long> bytes(n, 0);	// per carrier, in combiner order
 
 		// what arrived while the other carriers were being tuned is older than theirs
 		for (auto &m : members)
@@ -398,7 +414,7 @@ class cProxyServerEx::cBondDriver : public IBonDriver3 {
 						continue;
 					const BYTE *data = ph->m_pPacket->payload + sizeof(DWORD) * 2;
 					if (ordered)
-						comb.push((size_t)order[i], data, size, ::GetTickCount64());
+						comb.push((size_t)order[i], data, size, ::GetTickCount64()), bytes[order[i]] += size;
 					else
 						head[i].insert(head[i].end(), data, data + size);
 				}
@@ -459,7 +475,12 @@ class cProxyServerEx::cBondDriver : public IBonDriver3 {
 			{
 				const unsigned resyncs = (unsigned)comb.stats().resyncs;
 				if (resyncs != reported)
+				{
 					RouteLog("bond %s: data was lost on a carrier, aligned again %u time(s)", st.def.name.c_str(), resyncs - reported);
+					ReportCarriers(st, comb, bytes, now - lastReport);
+				}
+				else
+					std::fill(bytes.begin(), bytes.end(), 0);
 				reported = resyncs;
 				lastReport = now;
 			}
@@ -475,6 +496,8 @@ class cProxyServerEx::cBondDriver : public IBonDriver3 {
 				const tsmf::BondStats s = comb.stats();
 				RouteLog("bond %s: no TLV output (resyncs %u, %s)", st.def.name.c_str(), (unsigned)s.resyncs,
 					realigned ? "tuning again" : "aligning again");
+				ReportCarriers(st, comb, bytes, now - lastReport);
+				lastReport = now;
 				if (realigned)
 					return;
 				comb.clear();
