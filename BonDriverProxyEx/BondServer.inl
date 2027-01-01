@@ -349,7 +349,8 @@ class cProxyServerEx::cBondDriver : public IBonDriver3 {
 		std::vector<float> signal(n, 0);
 		tsmf::BondCombiner comb(n);
 		bool ordered = false, realigned = false, produced = false;
-		DWORD lastOutput = ::GetTickCount();
+		DWORD lastOutput = ::GetTickCount(), lastReport = lastOutput;
+		unsigned reported = 0;							// resyncs already logged
 
 		// what arrived while the other carriers were being tuned is older than theirs
 		for (auto &m : members)
@@ -454,6 +455,14 @@ class cProxyServerEx::cBondDriver : public IBonDriver3 {
 			}
 
 			comb.pump();
+			if (now - lastReport >= 10000)
+			{
+				const unsigned resyncs = (unsigned)comb.stats().resyncs;
+				if (resyncs != reported)
+					RouteLog("bond %s: data was lost on a carrier, aligned again %u time(s)", st.def.name.c_str(), resyncs - reported);
+				reported = resyncs;
+				lastReport = now;
+			}
 			if (comb.pending() > 0)
 			{
 				Output(st, comb);
