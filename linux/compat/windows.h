@@ -18,6 +18,9 @@
 #include <sys/stat.h>
 #include <sys/types.h>
 #include <thread>
+#include <condition_variable>
+#include <memory>
+#include <mutex>
 #include <unistd.h>
 #include <dlfcn.h>
 #include <atomic>
@@ -162,51 +165,60 @@ inline void EnterCriticalSection(CRITICAL_SECTION *cs){ pthread_mutex_lock(&cs->
 inline void LeaveCriticalSection(CRITICAL_SECTION *cs){ pthread_mutex_unlock(&cs->m); }
 inline BOOL InitializeCriticalSectionAndSpinCount(CRITICAL_SECTION *cs, DWORD){ InitializeCriticalSection(cs); return TRUE; }
 
+// All waitable state (events and thread completion) is guarded by one mutex and
+// announced on one condition variable, so waiting on several handles needs no polling.
+inline std::mutex &bdpWaitMutex(){ static std::mutex m; return m; }
+inline std::condition_variable &bdpWaitCv(){ static std::condition_variable c; return c; }
+
 struct BdpHandle {
   enum Kind { kEvent, kThread, kFile, kModule } kind = kEvent;
-  pthread_mutex_t mu; pthread_cond_t cv; int signaled = 0; int manual = 0;
-  std::thread *th = nullptr; std::atomic<bool> done{false}; std::atomic<bool> joined{false};
+  int signaled = 0; int manual = 0;
+  std::thread *th = nullptr;
+  // Shared with the thread itself: the handle may be closed while the thread still runs.
+  std::shared_ptr<bool> done = std::make_shared<bool>(false);
   int fd = -1;
-  BdpHandle(){ pthread_mutex_init(&mu,nullptr); pthread_cond_init(&cv,nullptr); }
-  ~BdpHandle(){ if(th && !joined.exchange(true)) th->detach(); delete th; if(fd>=0) ::close(fd); pthread_cond_destroy(&cv); pthread_mutex_destroy(&mu); }
+  ~BdpHandle(){ if(th && th->joinable()) th->detach(); delete th; if(fd>=0) ::close(fd); }
 };
 inline BdpHandle *bdpMakeHandle(BdpHandle::Kind k){ auto *h=new BdpHandle(); h->kind=k; return h; }
+// Call with bdpWaitMutex() held.
 inline bool bdpHandleSignaled(BdpHandle *h){
   if(!h) return false;
-  if(h->kind==BdpHandle::kThread) return h->done.load();
-  if(h->kind==BdpHandle::kEvent){ pthread_mutex_lock(&h->mu); bool s=h->signaled!=0; pthread_mutex_unlock(&h->mu); return s; }
+  if(h->kind==BdpHandle::kThread) return *h->done;
+  if(h->kind==BdpHandle::kEvent) return h->signaled!=0;
   return false;
 }
 inline void bdpConsumeIfAuto(BdpHandle *h){
-  if(h && h->kind==BdpHandle::kEvent && !h->manual){ pthread_mutex_lock(&h->mu); h->signaled=0; pthread_mutex_unlock(&h->mu); }
+  if(h && h->kind==BdpHandle::kEvent && !h->manual) h->signaled=0;
 }
 inline DWORD bdpWaitHelper(HANDLE *arr, DWORD n, BOOL waitAll, DWORD ms){
-  bool infinite = (ms==INFINITE);
-  auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(infinite ? 0 : ms);
-  while(true){
+  DWORD result = WAIT_TIMEOUT;
+  auto ready = [&]() -> bool {
     if(waitAll){
-      bool all=true; for(DWORD i=0;i<n;i++) if(!bdpHandleSignaled((BdpHandle*)arr[i])){ all=false; break; }
-      if(all){ for(DWORD i=0;i<n;i++) bdpConsumeIfAuto((BdpHandle*)arr[i]); return WAIT_OBJECT_0; }
-    } else {
-      for(DWORD i=0;i<n;i++) if(bdpHandleSignaled((BdpHandle*)arr[i])){ bdpConsumeIfAuto((BdpHandle*)arr[i]); return WAIT_OBJECT_0+i; }
+      for(DWORD i=0;i<n;i++) if(!bdpHandleSignaled((BdpHandle*)arr[i])) return false;
+      for(DWORD i=0;i<n;i++) bdpConsumeIfAuto((BdpHandle*)arr[i]);
+      result = WAIT_OBJECT_0; return true;
     }
-    if(!infinite){
-      auto now=std::chrono::steady_clock::now();
-      if(now>=deadline) return WAIT_TIMEOUT;
-      std::this_thread::sleep_for(std::min(std::chrono::milliseconds(1), std::chrono::duration_cast<std::chrono::milliseconds>(deadline-now)));
-    } else std::this_thread::sleep_for(std::chrono::milliseconds(1));
-  }
+    for(DWORD i=0;i<n;i++) if(bdpHandleSignaled((BdpHandle*)arr[i])){
+      bdpConsumeIfAuto((BdpHandle*)arr[i]); result = WAIT_OBJECT_0+i; return true;
+    }
+    return false;
+  };
+  std::unique_lock<std::mutex> lock(bdpWaitMutex());
+  if(ms==INFINITE) bdpWaitCv().wait(lock, ready);
+  else bdpWaitCv().wait_for(lock, std::chrono::milliseconds(ms), ready);
+  return result;
 }
 inline HANDLE CreateEvent(void*, BOOL manual, BOOL initial, const void*){ auto *h=bdpMakeHandle(BdpHandle::kEvent); h->manual=manual?1:0; h->signaled=initial?1:0; return h; }
-inline BOOL SetEvent(HANDLE h){ auto *p=(BdpHandle*)h; if(!p||p->kind!=BdpHandle::kEvent) return FALSE; pthread_mutex_lock(&p->mu); p->signaled=1; pthread_cond_broadcast(&p->cv); pthread_mutex_unlock(&p->mu); return TRUE; }
-inline BOOL ResetEvent(HANDLE h){ auto *p=(BdpHandle*)h; if(!p||p->kind!=BdpHandle::kEvent) return FALSE; pthread_mutex_lock(&p->mu); p->signaled=0; pthread_mutex_unlock(&p->mu); return TRUE; }
+inline BOOL SetEvent(HANDLE h){ auto *p=(BdpHandle*)h; if(!p||p->kind!=BdpHandle::kEvent) return FALSE; { std::lock_guard<std::mutex> l(bdpWaitMutex()); p->signaled=1; } bdpWaitCv().notify_all(); return TRUE; }
+inline BOOL ResetEvent(HANDLE h){ auto *p=(BdpHandle*)h; if(!p||p->kind!=BdpHandle::kEvent) return FALSE; std::lock_guard<std::mutex> l(bdpWaitMutex()); p->signaled=0; return TRUE; }
 inline DWORD WaitForSingleObject(HANDLE h, DWORD ms){ return bdpWaitHelper(&h,1,FALSE,ms); }
 inline DWORD WaitForMultipleObjects(DWORD n, HANDLE *arr, BOOL waitAll, DWORD ms){ return bdpWaitHelper(arr,n,waitAll,ms); }
-inline BOOL CloseHandle(HANDLE h){ if(!h) return TRUE; auto *p=(BdpHandle*)h; if(p->kind==BdpHandle::kThread && p->th && !p->joined.exchange(true)) p->th->detach(); delete p; return TRUE; }
+inline BOOL CloseHandle(HANDLE h){ delete (BdpHandle*)h; return TRUE; }
 typedef DWORD (WINAPI *LPTHREAD_START_ROUTINE)(LPVOID);
 inline HANDLE CreateThread(void*, size_t, LPTHREAD_START_ROUTINE fn, LPVOID param, DWORD, DWORD *tid){
   auto *h=bdpMakeHandle(BdpHandle::kThread);
-  h->th = new std::thread([h,fn,param]{ DWORD r=fn(param); (void)r; h->done.store(true); });
+  auto done = h->done;
+  h->th = new std::thread([done,fn,param]{ fn(param); { std::lock_guard<std::mutex> l(bdpWaitMutex()); *done=true; } bdpWaitCv().notify_all(); });
   if(tid) *tid = (DWORD)0;
   return h;
 }
