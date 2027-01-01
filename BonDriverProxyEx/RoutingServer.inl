@@ -2,8 +2,6 @@
 // A client that selects a publish name has no tuner until it selects a channel.
 // ASCII only. Every function here must be called while holding g_Lock.
 
-static void RouteLog(const char *fmt, ...);
-
 static void LoadRoutingSettings(const char *szIniPath)
 {
 	static char buf[16384];

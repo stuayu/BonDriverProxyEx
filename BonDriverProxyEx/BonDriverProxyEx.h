@@ -95,6 +95,7 @@ static std::map<char *, route::Group> g_GroupInfo;
 static std::map<std::string, std::shared_ptr<const route::Table> > g_TableCache;
 static char g_IniPath[MAX_PATH + 16];
 static char g_RouteLogPath[MAX_PATH + 32];
+static void RouteLog(const char *fmt, ...);
 
 ////////////////////////////////////////////////////////////////////////////////
 
