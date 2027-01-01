@@ -70,7 +70,11 @@ public:
 			{
 				e.pB25 = dynamic_cast<IB25Decoder2 *>(e.pRaw);
 			}
+#ifdef _WIN32
 			catch (std::__non_rtti_object&)
+#else
+			catch (...)
+#endif
 			{
 				e.pB25 = NULL;
 			}

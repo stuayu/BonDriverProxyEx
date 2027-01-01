@@ -1,1 +1,3 @@
 * text=auto eol=crlf diff=sjis 
+# Linux 用のファイルは LF のまま取り出す
+linux/** text eol=lf

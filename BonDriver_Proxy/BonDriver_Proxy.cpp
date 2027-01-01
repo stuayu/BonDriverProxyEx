@@ -10,10 +10,24 @@ static int Init(HMODULE hModule)
 	char szIniPath[MAX_PATH + 16] = { '\0' };
 	GetModuleFileNameA(hModule, szIniPath, MAX_PATH);
 	char *p = strrchr(szIniPath, '.');
+#ifdef __linux__
+	{
+		// dladdr may return a bare, relative or absolute path: the extension is looked for after the last '/'
+		char *slash = strrchr(szIniPath, '/');
+		char *dot = strrchr(slash ? slash : szIniPath, '.');
+		if (dot)
+			strcpy(dot + 1, "ini");
+		else if (strlen(szIniPath) + 4 < sizeof(szIniPath))
+			strcat(szIniPath, ".ini");
+		else
+			return -1;
+	}
+#else
 	if (!p)
 		return -1;
 	p++;
 	strcpy(p, "ini");
+#endif
 
 	HANDLE hFile = CreateFileA(szIniPath, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
 	if (hFile == INVALID_HANDLE_VALUE)
@@ -292,12 +306,16 @@ int cProxyClient::ReceiverHelper(char *pDst, DWORD left)
 	tv.tv_usec = 0;
 	while (left > 0)
 	{
+#ifndef _WIN32
+		tv.tv_sec = 1;
+		tv.tv_usec = 0;
+#endif
 		if (m_Error.IsSet())
 			return -1;
 
 		FD_ZERO(&rd);
 		FD_SET(m_s, &rd);
-		if ((len = ::select(0/*(int)(m_s + 1)*/, &rd, NULL, NULL, &tv)) == SOCKET_ERROR)
+		if ((len = ::select((int)(m_s + 1), &rd, NULL, NULL, &tv)) == SOCKET_ERROR)
 		{
 			ret = -2;
 			goto err;
@@ -663,7 +681,11 @@ void cProxyClient::Release(void)
 
 LPCTSTR cProxyClient::GetTunerName(void)
 {
+	#ifdef __linux__
+	return u"BonDriverProxy";
+#else
 	return _T(TUNER_NAME);
+#endif
 }
 
 const BOOL cProxyClient::IsTunerOpening(void)
@@ -856,7 +878,7 @@ static SOCKET Connect(char *host, char *port)
 		FD_ZERO(&wd);
 		FD_SET(sock, &wd);
 		connect(sock, rp->ai_addr, (int)(rp->ai_addrlen));
-		if ((i = select(0/*(int)(sock + 1)*/, 0, &wd, 0, &tv)) != SOCKET_ERROR)
+		if ((i = select((int)(sock + 1), 0, &wd, 0, &tv)) != SOCKET_ERROR)
 		{
 			// タイムアウト時間が"全体の"ではなく"個々のソケットの"になるけど、とりあえずこれで
 			if (i != 0)
@@ -927,6 +949,28 @@ extern "C" __declspec(dllexport) BOOL SetBonDriver(LPCSTR p)
 	return TRUE;
 }
 
+#ifdef __linux__
+static void BonDriverProxyLinuxDetach();
+__attribute__((constructor)) static void BonDriverProxyLinuxInit()
+{
+	Init(NULL);
+	std::atexit(BonDriverProxyLinuxDetach);
+}
+static void BonDriverProxyLinuxDetach()
+{
+	{
+		LOCK(g_Lock);
+		while (!g_InstanceList.empty())
+		{
+			cProxyClient *pProxy = g_InstanceList.front();
+			g_InstanceList.pop_front();
+			delete pProxy;
+		}
+		if (!g_bWinSockInit)
+			WSACleanup();
+	}
+}
+#else
 BOOL APIENTRY DllMain(HINSTANCE hinstDLL, DWORD fdwReason, LPVOID/*lpvReserved*/)
 {
 #if _DEBUG
@@ -974,3 +1018,4 @@ BOOL APIENTRY DllMain(HINSTANCE hinstDLL, DWORD fdwReason, LPVOID/*lpvReserved*/
 	}
 	return TRUE;
 }
+#endif // __linux__

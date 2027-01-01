@@ -338,3 +338,28 @@ Jun/10/2014 unknown <unknown_@live.jp>
 
 - version 1.1.1.0 (Jun/10/2014)
 	- 初版リリース
+
+## Linux (開発中)
+
+画面なしのサーバー `BonDriverProxyEx` と、クライアント `BonDriver_Proxy.so` をビルドできます。ini の書き方は Windows と同じです。
+
+```sh
+make -C linux        # ビルド
+make -C linux test   # ダミードライバーを使った通し試験 (python3 が必要)
+```
+
+- チューナーは Linux 版 BonDriver (`.so`) 経由で使います。
+- B25 / B61 のデコーダーは外部の共有ライブラリを読み込む方式です。Linux での動作は未確認です。
+- 自動更新、タスクトレイ、画面表示はありません。
+
+### 検証環境
+
+| 項目 | 内容 |
+|---|---|
+| OS | Red Hat Enterprise Linux 9.9 (kernel 5.14.0) |
+| CPU | Intel Core i3-6100T (x86_64) |
+| メモリ | 16 GB |
+| コンパイラ | GCC 11.5.0 |
+| チューナー | なし |
+| 確認した範囲 | ビルド、ダミードライバーを使った接続・チャンネル一覧・選局・受信データの連続性 |
+| 未確認 | 実チューナーでの受信、B25 / B61 の復号、複数クライアント、再接続 |

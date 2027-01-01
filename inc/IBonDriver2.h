@@ -4,6 +4,9 @@
 
 #if !defined(_IBONDRIVER2_H_)
 #define _IBONDRIVER2_H_
+#ifndef _WIN32
+#include <windows.h>
+#endif
 
 #if _MSC_VER > 1000
 #pragma once

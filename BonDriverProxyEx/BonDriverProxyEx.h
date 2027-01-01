@@ -26,9 +26,11 @@
 #include "B61Decoder/B61DecoderAdapter.h"
 #endif // USE_B61_DECODER_DLL
 
+#if defined(_WIN32)
 #define HAVE_UI
 #ifdef BUILD_AS_SERVICE
 #undef HAVE_UI
+#endif
 #endif
 
 #if _DEBUG
@@ -79,6 +81,7 @@ static std::unordered_map<char *, std::vector<stDriver> > DriversMap;
 
 ////////////////////////////////////////////////////////////////////////////////
 
+class cProxyServerEx;
 struct stTsReaderArg {
 	IBonDriver *pIBon;
 	std::atomic<BOOL> StopTsRead;

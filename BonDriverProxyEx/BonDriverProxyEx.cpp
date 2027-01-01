@@ -64,7 +64,11 @@ static int g_b61_enable;
 #endif // USE_B61_DECODER_DLL
 // アイコンの名前を格納するためのバッファ
 char szIconName[256];
+#ifdef _WIN32
 wchar_t wszIconName[256];
+#else
+char16_t wszIconName[256];
+#endif
 // グローバル変数
 TCHAR g_szAppName[MAX_PATH];
 // 再試行スレッド用変数
@@ -76,10 +80,24 @@ static int Init(HMODULE hModule)
 	char szIniPath[MAX_PATH + 16] = { '\0' };
 	GetModuleFileNameA(hModule, szIniPath, MAX_PATH);
 	char *p = strrchr(szIniPath, '.');
+#ifdef __linux__
+	{
+		// dladdr may return a bare, relative or absolute path: the extension is looked for after the last '/'
+		char *slash = strrchr(szIniPath, '/');
+		char *dot = strrchr(slash ? slash : szIniPath, '.');
+		if (dot)
+			strcpy(dot + 1, "ini");
+		else if (strlen(szIniPath) + 4 < sizeof(szIniPath))
+			strcat(szIniPath, ".ini");
+		else
+			return -1;
+	}
+#else
 	if (!p)
 		return -1;
 	p++;
 	strcpy(p, "ini");
+#endif
 
 	HANDLE hFile = CreateFileA(szIniPath, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
 	if (hFile == INVALID_HANDLE_VALUE)
@@ -398,7 +416,7 @@ cProxyServerEx::cProxyServerEx() : m_Error(TRUE, FALSE)
 	m_pDriversMapKey = m_strBonDriver = NULL;
 	m_iDriverNo = -1;
 	m_iDriverUseOrder = 0;
-	m_channelName = L"";
+	m_channelName = _T("");
 }
 
 cProxyServerEx::~cProxyServerEx()
@@ -675,7 +693,7 @@ DWORD cProxyServerEx::Process()
 				}
 				m_bChannelLock = 0;
 				m_dwSpace = m_dwChannel = 0x7fffffff;	// INT_MAX
-				m_channelName = L"";
+				m_channelName = _T("");
 				m_hTsRead = NULL;
 				m_pTsReaderArg = NULL;
 				m_bTunerOpen = FALSE;
@@ -1200,7 +1218,11 @@ DWORD cProxyServerEx::Process()
 				for (auto pInstance : g_InstanceList)
 				{
 					len = sizeof(ss);
+					#ifdef __linux__
+					if (::getpeername(pInstance->m_s, (SOCKADDR *)&ss, (socklen_t *)&len) == 0)
+#else
 					if (::getpeername(pInstance->m_s, (SOCKADDR *)&ss, &len) == 0)
+#endif
 					{
 						if (ss.ss_family == AF_INET)
 						{
@@ -1314,6 +1336,10 @@ int cProxyServerEx::ReceiverHelper(char *pDst, DWORD left)
 	tv.tv_usec = 0;
 	while (left > 0)
 	{
+#ifndef _WIN32
+		tv.tv_sec = 1;
+		tv.tv_usec = 0;
+#endif
 		if (m_Error.IsSet())
 			return -1;
 
@@ -2171,6 +2197,7 @@ void cProxyServerEx::Release(void)
 {
 	if (m_pIBon)
 	{
+#ifdef _WIN32
 		if (g_SandBoxedRelease)
 		{
 			__try { m_pIBon->Release(); }
@@ -2178,6 +2205,10 @@ void cProxyServerEx::Release(void)
 		}
 		else
 			m_pIBon->Release();
+#else
+		(void)g_SandBoxedRelease;
+		m_pIBon->Release();
+#endif
 	}
 }
 
@@ -2327,10 +2358,16 @@ static int Listen(char *host, char *port)
 	tv.tv_usec = 0;
 	while (!g_ShutdownEvent.IsSet())
 	{
+#ifndef _WIN32
+		tv.tv_sec = 1;
+		tv.tv_usec = 0;
+#endif
 		FD_ZERO(&rd);
 		for (i = 0; i < nhost; i++)
 			FD_SET(lsock[i], &rd);
-		if ((len = select(0/*(int)(max(lsock) + 1)*/, &rd, NULL, NULL, &tv)) == SOCKET_ERROR)
+		int maxfd = 0;
+		for (int k = 0; k < nhost; k++) if ((int)lsock[k] > maxfd) maxfd = (int)lsock[k];
+		if ((len = select(maxfd + 1, &rd, NULL, NULL, &tv)) == SOCKET_ERROR)
 		{
 			for (i = 0; i < nhost; i++)
 				closesocket(lsock[i]);
@@ -2793,6 +2830,13 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE/*hPrevInstance*/, LPSTR/*lpCmd
 	WSACleanup();
 	return ret;
 }
+#ifdef __linux__
+int main(int argc, char **argv)
+{
+	(void)argc; (void)argv;
+	return WinMain(NULL, NULL, NULL, 0);
+}
+#endif
 #endif
 #else
 #include "ServiceMain.cpp"
