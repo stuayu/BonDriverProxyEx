@@ -73,6 +73,7 @@ public:
 		checkCas();
 		const std::vector<std::string> groups = checkBonDriver();
 		checkRouting(groups);
+		checkBond(groups);
 		std::stable_sort(issues_.begin(), issues_.end(), [](const Issue &a, const Issue &b) { return a.line < b.line; });
 		return issues_;
 	}
@@ -157,7 +158,7 @@ private:
 
 	void checkSections()
 	{
-		static const char *known[] = { "OPTION", "SYSTEM", "BONDRIVER", "CARDREADER", "CAS", "PUBLISH", "TYPE" };
+		static const char *known[] = { "OPTION", "SYSTEM", "BONDRIVER", "CARDREADER", "CAS", "PUBLISH", "TYPE", "BOND" };
 		std::set<std::string> seen;
 		for (const auto &s : sections_)
 		{
@@ -376,6 +377,48 @@ private:
 		if (next == 0)
 			error(s->line, u8"使えるチューナーの行がありません。00= の行から書いてください");
 		return groups;
+	}
+
+	void checkBond(const std::vector<std::string> &groups)
+	{
+		const Section *s = find("BOND");
+		if (!s)
+			return;
+		const Section *publish = find("PUBLISH");
+		for (const auto &e : s->entries)
+		{
+			for (const auto &g : groups)
+				if (route::equalsNoCase(g.c_str(), e.key.c_str()))
+					error(e.line, u8"[BOND] の名前がグループ名と同じです。別の名前にしてください: " + u(e.key));
+			if (get(publish, e.key.c_str()))
+				error(e.line, u8"[BOND] の名前が公開名と同じです。別の名前にしてください: " + u(e.key));
+			const size_t first = e.value.find(';');
+			const std::string tuners = trim(e.value.substr(0, first));
+			bool known = get(publish, tuners.c_str()) != nullptr;
+			for (const auto &g : groups)
+				known = known || g == tuners;
+			if (!known)
+				error(e.line, u8"搬送波を受けるチューナー名が、グループ名にも公開名にもありません: " + u(tuners));
+			std::string list = first == std::string::npos ? "" : e.value.substr(first + 1);
+			list = list.substr(0, list.find(';'));
+			int count = 0;
+			bool empty = false;
+			for (size_t p = 0;;)
+			{
+				const size_t q = list.find(',', p);
+				if (trim(list.substr(p, q == std::string::npos ? q : q - p)).empty())
+					empty = true;
+				else
+					++count;
+				if (q == std::string::npos)
+					break;
+				p = q + 1;
+			}
+			if (count < 2 || count > 8)
+				error(e.line, u8"[BOND] は 名前=チューナー名;チャンネル,チャンネル,チャンネル の形で書いてください (搬送波は 2 から 8 本)");
+			else if (empty)
+				warn(e.line, u8"チャンネルの区切りの , が余分です");
+		}
 	}
 
 	void checkRouting(const std::vector<std::string> &groups)

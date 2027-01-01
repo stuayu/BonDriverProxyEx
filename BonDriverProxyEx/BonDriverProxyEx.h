@@ -20,6 +20,9 @@
 #include <cstdarg>
 #include "Routing.h"
 #include "IniCheck.h"
+#include <deque>
+#include <memory>
+#include "TsmfBond.h"
 #ifdef USE_B25_DECODER_DLL
 #include "B25Decoder/IB25Decoder.h"
 #include "B25Decoder/B25DecoderAdapter.h"
@@ -185,6 +188,9 @@ private:
 	cEvent m_Error;
 	BOOL m_bTunerOpen;
 	HANDLE m_hTsRead;
+	bool m_bInternal;	// session of a bonded carrier: no socket, driven through the FIFOs
+	class cBondDriver;	// BondServer.inl
+	IBonDriver *CreateBondDriver();
 	cPacketFifo m_fifoSend;
 	cPacketFifo m_fifoRecv;
 

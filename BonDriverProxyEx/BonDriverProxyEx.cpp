@@ -81,6 +81,9 @@ static HANDLE g_hRetryThread = NULL;
 static BOOL g_bRetryThreadRunning = FALSE;
 
 static void LoadRoutingSettings(const char *szIniPath);
+static void LoadBondSettings(const char *szIniPath);
+static bool IsBondModule(HMODULE h);
+static std::atomic<int> g_BondThreads(0);
 
 #include "IniCheckServer.inl"
 
@@ -319,6 +322,8 @@ static int Init(HMODULE hModule)
 }
 
 
+	LoadBondSettings(szIniPath);	// needs the driver groups
+
 #if _DEBUG && DETAILLOG2
 	for (int i = 0; i < MAX_DRIVERS; i++)
 	{
@@ -382,7 +387,7 @@ static void ShutdownInstances()
 		size_t num = g_InstanceList.size();
 		g_Lock.Leave();
 #endif
-		if (num == 0)
+		if (num == 0 && g_BondThreads == 0)
 			break;
 		Sleep(10);
 	}
@@ -423,6 +428,7 @@ cProxyServerEx::cProxyServerEx() : m_Error(TRUE, FALSE)
 	m_bChannelLock = 0;
 	m_hTsRead = NULL;
 	m_pTsReaderArg = NULL;
+	m_bInternal = false;
 	dwSendDrop = 0;
 	m_dwSpace = m_dwChannel = 0x7fffffff; // INT_MAX
 	m_pDriversMapKey = m_strBonDriver = NULL;
@@ -505,14 +511,17 @@ DWORD WINAPI cProxyServerEx::Reception(LPVOID pv)
 
 DWORD cProxyServerEx::Process()
 {
-	HANDLE hThread[2];
-	hThread[0] = ::CreateThread(NULL, 0, cProxyServerEx::Sender, this, 0, NULL);
-	if (hThread[0] == NULL)
-		return 1;
-	::SetThreadPriority(hThread[0], g_ThreadPrioritySender);
+	HANDLE hThread[2] = { NULL, NULL };
+	if (!m_bInternal)
+	{
+		hThread[0] = ::CreateThread(NULL, 0, cProxyServerEx::Sender, this, 0, NULL);
+		if (hThread[0] == NULL)
+			return 1;
+		::SetThreadPriority(hThread[0], g_ThreadPrioritySender);
 
-	hThread[1] = ::CreateThread(NULL, 0, cProxyServerEx::Receiver, this, 0, NULL);
-	if (hThread[1] == NULL)
+		hThread[1] = ::CreateThread(NULL, 0, cProxyServerEx::Receiver, this, 0, NULL);
+	}
+	if (!m_bInternal && hThread[1] == NULL)
 	{
 		m_Error.Set();
 		::WaitForSingleObject(hThread[0], INFINITE);
@@ -1113,6 +1122,13 @@ DWORD cProxyServerEx::Process()
 						_RPT3(_CRT_WARN, "             : dwReqSpace[%d] / dwReqChannel[%d] / m_bChannelLock[%d]\n", dwReqSpace, dwReqChannel, bChannelLock);
 #endif
 
+						// a carrier of a bonded stream never retunes a tuner somebody else is receiving
+						if (m_bInternal && !bLocked)
+						{
+							for (auto pInstance : g_InstanceList)
+								if (pInstance != this && pInstance->m_pIBon == m_pIBon && pInstance->m_dwChannel != 0x7fffffff)
+									bLocked = TRUE;
+						}
 						if (bLocked)
 						{
 							// ロックされてる時は単純にロックされてる事を通知
@@ -1168,7 +1184,7 @@ DWORD cProxyServerEx::Process()
 									m_pTsReaderArg = new stTsReaderArg();
 									m_pTsReaderArg->TsReceiversList.push_back(this);
 									m_pTsReaderArg->pIBon = m_pIBon;
-									const BOOL bDesiredUseB25 = static_cast<BOOL>(pPh->m_pPacket->head.m_bReserved1 & eDesireToUseB25);
+									const BOOL bDesiredUseB25 = static_cast<BOOL>(pPh->m_pPacket->head.m_bReserved1 & eDesireToUseB25) && !IsBondModule(m_hModule);	// TLV
 									if (bDesiredUseB25 && g_b25_enable)
 									{
 #ifdef USE_B25_DECODER_DLL
@@ -1376,9 +1392,12 @@ DWORD cProxyServerEx::Process()
 		}
 	}
 end:
-	::WaitForMultipleObjects(2, hThread, TRUE, INFINITE);
-	::CloseHandle(hThread[0]);
-	::CloseHandle(hThread[1]);
+	if (!m_bInternal)
+	{
+		::WaitForMultipleObjects(2, hThread, TRUE, INFINITE);
+		::CloseHandle(hThread[0]);
+		::CloseHandle(hThread[1]);
+	}
 	return 0;
 }
 
@@ -2158,6 +2177,13 @@ BOOL cProxyServerEx::SelectBonDriver(LPCSTR p, BYTE bChannelLock)
 
 	IBonDriver *cProxyServerEx::CreateBonDriver()
 	{
+		if (IsBondModule(m_hModule))
+		{
+			m_pIBon = CreateBondDriver();
+			m_pIBon2 = dynamic_cast<IBonDriver2 *>(m_pIBon);
+			m_pIBon3 = dynamic_cast<IBonDriver3 *>(m_pIBon);
+			return m_pIBon;
+		}
 		if (m_hModule)
 		{
 			IBonDriver *(*f)() = (IBonDriver *(*)())::GetProcAddress(m_hModule, "CreateBonDriver");
@@ -2240,7 +2266,7 @@ void cProxyServerEx::FreeUnusedDrivers()
 			if (bFind)
 				continue;
 			drv.bUsed = FALSE;
-			if (!g_DisableUnloadBonDriver && drv.hModule != NULL)
+			if (!g_DisableUnloadBonDriver && drv.hModule != NULL && !IsBondModule(drv.hModule))
 			{
 				::FreeLibrary(drv.hModule); // モジュールを解放
 				drv.hModule = NULL;
@@ -2317,6 +2343,7 @@ const BOOL cProxyServerEx::SetLnbPower(const BOOL bEnable)
 }
 
 #include "RoutingServer.inl"
+#include "BondServer.inl"
 
 #if defined(HAVE_UI) || defined(BUILD_AS_SERVICE)
 struct HostInfo{

@@ -57,6 +57,11 @@ int main(int argc, char **argv) {
     ERR("[BONDRIVER]\n00=G;a.dll ; memo\n01=H;b.dll\n", 2, "空白") ;
     ERR("[BONDRIVER]\n00=G\n", 2, "BonDriver の指定がありません");
     ERR("[BONDRIVER]\n00=G;a.dll\n01=G;b.dll\n", 3, "重複");
+    const char *bond = "[BONDRIVER]\n00=CAS;a.dll;b.dll;c.dll\n[BOND]\n";
+    WARN((std::string(bond) + "BS8K=CAS;29Ch/RAW,30Ch/RAW,,31Ch/RAW\n").c_str(), 4, "余分");
+    ERR((std::string(bond) + "BS8K=NONE;1,2,3\n").c_str(), 4, "公開名にもありません");
+    ERR((std::string(bond) + "BS8K=CAS;29Ch/RAW\n").c_str(), 4, "2 から 8 本");
+    ERR((std::string(bond) + "CAS=CAS;a,b,c\n").c_str(), 4, "グループ名と同じ");
     WARN("[BONDRIVER]\n00=G;a.dll;a.dll\n", 2, "2 回以上指定");
     ERR(bd + "[BONDRIVER]\n", 3, "2 回");
     WARN(bd + "00=G;b.dll\n", 3, "2 回あります");

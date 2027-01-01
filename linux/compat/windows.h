@@ -293,8 +293,13 @@ inline bool fileExists(const std::string &p){ struct stat st; return ::stat(p.c_
 }
 // Ini parsing: section/key case-insensitive, ';' and '#' full-line comments, key=value.
 namespace bdp_detail {
-inline std::map<std::pair<std::string,std::string>, std::string> readIni(const char *path){
-  std::map<std::pair<std::string,std::string>, std::string> m;
+// compares section/key without case but keeps the spelling of the file, as Windows does
+struct IniLess { typedef std::pair<std::string,std::string> K;
+  static std::string low(const std::string &s){ std::string r; for(char c:s) r.push_back((char)std::tolower((unsigned char)c)); return r; }
+  bool operator()(const K &a, const K &b) const { return std::make_pair(low(a.first),low(a.second)) < std::make_pair(low(b.first),low(b.second)); } };
+typedef std::map<std::pair<std::string,std::string>, std::string, IniLess> IniMap;
+inline IniMap readIni(const char *path){
+  IniMap m;
   FILE *f=std::fopen(path,"r"); if(!f) return m;
   std::string section; char buf[65536];
   while(std::fgets(buf,sizeof(buf),f)){
@@ -304,14 +309,12 @@ inline std::map<std::pair<std::string,std::string>, std::string> readIni(const c
     auto eq=line.find('=',a); if(eq==std::string::npos) continue;
     std::string k=line.substr(a,eq-a); while(!k.empty() && (k.back()==' '||k.back()=='\t')) k.pop_back();
     std::string v=line.substr(eq+1); while(!v.empty() && (v.front()==' '||v.front()=='\t')) v.erase(v.begin());
-    std::string lk, ls; for(char c:k) lk.push_back((char)std::tolower((unsigned char)c)); for(char c:section) ls.push_back((char)std::tolower((unsigned char)c));
-    m[{ls,lk}]=v;
+    m[{section,k}]=v;
   }
   std::fclose(f); return m;
 }
 template<typename M> inline bool iniLookup(const M &m, const char *sec, const char *key, std::string &out){
-  std::string ls, lk; for(const char *p=sec;*p;p++) ls.push_back((char)std::tolower((unsigned char)*p)); for(const char *p=key;*p;p++) lk.push_back((char)std::tolower((unsigned char)*p));
-  auto it=m.find({ls,lk}); if(it==m.end()) return false; out=it->second; return true;
+  auto it=m.find({sec,key}); if(it==m.end()) return false; out=it->second; return true;
 }
 }
 inline DWORD GetPrivateProfileStringA(const char *sec, const char *key, const char *defv, char *dst, DWORD n, const char *file){
@@ -336,7 +339,7 @@ inline int GetPrivateProfileIntW(const WCHAR *sec, const WCHAR *key, int defv, c
 }
 inline DWORD GetPrivateProfileSectionA(const char *sec, char *dst, DWORD n, const char *file){
   if(n==0) return 0; if(file && file[0]){ auto m=bdp_detail::readIni(file); std::string ls; for(const char *p=sec;*p;p++) ls.push_back((char)std::tolower((unsigned char)*p));
-    size_t used=0; for(auto &kv:m){ if(kv.first.first!=ls) continue; std::string entry=kv.first.second+"="+kv.second; if(used+entry.size()+1>=n) break; std::memcpy(dst+used,entry.data(),entry.size()+1); used+=entry.size()+1; } if(used<n) dst[used]=0; return (DWORD)used; }
+    size_t used=0; for(auto &kv:m){ if(bdp_detail::IniLess::low(kv.first.first)!=ls) continue; std::string entry=kv.first.second+"="+kv.second; if(used+entry.size()+1>=n) break; std::memcpy(dst+used,entry.data(),entry.size()+1); used+=entry.size()+1; } if(used<n) dst[used]=0; return (DWORD)used; }
   dst[0]=0; return 0;
 }
 // Module / DLL loading
