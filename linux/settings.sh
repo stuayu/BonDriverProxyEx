@@ -590,26 +590,15 @@ menu_option() {
                 ;;
             2)
                 while :; do
-                    ask '新しい PORT を、1から65535の数字で入力してください: '
-                    case "$ASK_REPLY" in
-                        ''|*[!0-9]*)
-                            printf '%s\n' 'PORT が不正です。改めて入力してください。'
-                            ;;
-                        *)
-                            if [ ${#ASK_REPLY} -gt 5 ]; then
-                                printf '%s\n' 'PORT が不正です。改めて入力してください。'
-                            else
-                                _p=$((10#$ASK_REPLY))
-                                if [ "$_p" -lt 1 ] || [ "$_p" -gt 65535 ]; then
-                                    printf '%s\n' 'PORT が不正です。改めて入力してください。'
-                                else
-                                    set_key OPTION PORT "$ASK_REPLY"
-                                    printf '%s\n' '変更しました。'
-                                    break
-                                fi
-                            fi
-                            ;;
-                    esac
+                    ask '新しい PORT を、1から65535の数字で入力してください (複数はカンマ区切り): '
+                    if printf '%s\n' "$ASK_REPLY" | awk -F, '
+                        { for (i = 1; i <= NF; i++) { v = $i; gsub(/ /, "", v); if (v !~ /^[0-9]+$/ || length(v) > 5 || v + 0 < 1 || v + 0 > 65535) bad = 1 } }
+                        END { exit (bad || NR != 1 || NF < 1) }'; then
+                        set_key OPTION PORT "$ASK_REPLY"
+                        printf '%s\n' '変更しました。'
+                        break
+                    fi
+                    printf '%s\n' 'PORT が不正です。改めて入力してください。'
                 done
                 ;;
             3|4)

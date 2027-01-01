@@ -2361,8 +2361,8 @@ static int Listen(char *host, char *port)
 {
 #endif
 	addrinfo hints, *results, *rp;
-	SOCKET lsock[MAX_HOSTS], csock;
-	int i, j, nhost, len;
+	SOCKET lsock[MAX_LISTEN], csock;
+	int i, j, nhost, nsock, len;
 	char *p, *hostbuf, *h[MAX_HOSTS];
 	fd_set rd;
 	timeval tv;
@@ -2387,17 +2387,39 @@ static int Listen(char *host, char *port)
 			break;
 	} while ((p != NULL) && (*p != '\0'));
 
-	for (i = 0; i < nhost; i++)
+	// PORT can be a list: every address listens on every port
+	std::vector<std::string> ports;
+	for (const char *s = port; *s != '\0';)
 	{
+		const size_t n = strcspn(s, ",");
+		std::string one(s, n);
+		one.erase(0, one.find_first_not_of(" \t"));
+		one.erase(one.find_last_not_of(" \t") + 1);
+		if (!one.empty())
+			ports.push_back(one);
+		s += n + (s[n] == ',' ? 1 : 0);
+	}
+	const int nport = (int)ports.size();
+	nsock = nhost * nport;
+	if (nsock <= 0 || nsock > MAX_LISTEN)
+	{
+		delete[] hostbuf;
+		return 1;
+	}
+
+	for (i = 0; i < nsock; i++)
+	{
+		const char *host1 = h[i / nport];
+		const char *port1 = ports[i % nport].c_str();
 		memset(&hints, 0, sizeof(hints));
 		hints.ai_family = AF_UNSPEC;
 		hints.ai_socktype = SOCK_STREAM;
 		hints.ai_protocol = IPPROTO_TCP;
 		hints.ai_flags = AI_PASSIVE | AI_NUMERICHOST;
-		if (getaddrinfo(h[i], port, &hints, &results) != 0)
+		if (getaddrinfo(host1, port1, &hints, &results) != 0)
 		{
 			hints.ai_flags = AI_PASSIVE;
-			if (getaddrinfo(h[i], port, &hints, &results) != 0)
+			if (getaddrinfo(host1, port1, &hints, &results) != 0)
 			{
 				for (j = 0; j < i; j++)
 					closesocket(lsock[j]);
@@ -2448,19 +2470,19 @@ static int Listen(char *host, char *port)
 		tv.tv_usec = 0;
 #endif
 		FD_ZERO(&rd);
-		for (i = 0; i < nhost; i++)
+		for (i = 0; i < nsock; i++)
 			FD_SET(lsock[i], &rd);
 		int maxfd = 0;
-		for (int k = 0; k < nhost; k++) if ((int)lsock[k] > maxfd) maxfd = (int)lsock[k];
+		for (int k = 0; k < nsock; k++) if ((int)lsock[k] > maxfd) maxfd = (int)lsock[k];
 		if ((len = select(maxfd + 1, &rd, NULL, NULL, &tv)) == SOCKET_ERROR)
 		{
-			for (i = 0; i < nhost; i++)
+			for (i = 0; i < nsock; i++)
 				closesocket(lsock[i]);
 			return 4;
 		}
 		if (len > 0)
 		{
-			for (i = 0; i < nhost; i++)
+			for (i = 0; i < nsock; i++)
 			{
 				if (FD_ISSET(lsock[i], &rd))
 				{
@@ -2514,7 +2536,7 @@ static int Listen(char *host, char *port)
 		}
 	}
 
-	for (i = 0; i < nhost; i++)
+	for (i = 0; i < nsock; i++)
 		closesocket(lsock[i]);
 	return 0;
 }

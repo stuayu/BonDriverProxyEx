@@ -24,10 +24,24 @@ def free_port():
         return s.getsockname()[1]
 
 
-def write_ini(port):
+def select_group(port, name):
+    """True if the server on this port accepts SelectBonDriver for the group."""
+    body = name.encode() + b"\0"
+    with socket.create_connection(("127.0.0.1", port), timeout=5) as s:
+        s.sendall(bytes([0xff, 0, 0, 0]) + len(body).to_bytes(4, "big") + body)
+        reply = b""
+        while len(reply) < 9:
+            data = s.recv(9 - len(reply))
+            if not data:
+                return False
+            reply += data
+    return reply[8] == 1
+
+
+def write_ini(port, extra):
     (root / "BonDriverProxyEx.ini").write_text(
-        "[OPTION]\nADDRESS=127.0.0.1\nPORT=%d\nB25=0\nB61=0\n"
-        "[BONDRIVER]\n00=Dummy;DummyBonDriver.so\nDIR_PATH=\n[SYSTEM]\n" % port)
+        "[OPTION]\nADDRESS=127.0.0.1\nPORT=%d, %d\nB25=0\nB61=0\n"
+        "[BONDRIVER]\n00=Dummy;DummyBonDriver.so\nDIR_PATH=\n[SYSTEM]\n" % (port, extra))
     (root / "BonDriver_Proxy.ini").write_text(
         "[OPTION]\nADDRESS=127.0.0.1\nPORT=%d\nBONDRIVER=Dummy\nB25=0\nB61=0\n" % port)
 
@@ -66,7 +80,8 @@ def stop_server(srv):
 def main():
     port = free_port()
     print("using port %d" % port, flush=True)
-    write_ini(port)
+    extra = free_port()
+    write_ini(port, extra)
     # Copy the freshly built dummy driver next to the server (LoadLibrary search dir).
     shutil.copy(here / "DummyBonDriver.so", root / "DummyBonDriver.so")
 
@@ -79,6 +94,11 @@ def main():
             print("FAIL:", err, flush=True)
             return 1
         print("server listening on %d pid %d" % (port, srv.pid), flush=True)
+        err = wait_listening(srv, extra)
+        if err or not select_group(extra, "Dummy"):
+            print("FAIL: second port %d: %s" % (extra, err or "group not selectable"), flush=True)
+            return 1
+        print("second port %d ok" % extra, flush=True)
         # Own process group, so a timeout also stops anything test_proxy started.
         cli = subprocess.Popen([str(here / "test_proxy")], cwd=str(root),
                                stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,

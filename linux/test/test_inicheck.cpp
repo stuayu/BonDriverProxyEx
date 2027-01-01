@@ -67,6 +67,10 @@ int main(int argc, char **argv) {
     WARN(bd + "00=G;b.dll\n", 3, "2 回あります");
     ERR("[OPTION]\nPORT=1192 ; memo\n" + bd, 2, "PORT");
     ERR("[OPTION]\nPORT=70000\n" + bd, 2, "PORT");
+    CLEAN("[OPTION]\nPORT=1193, 1195,1200\n" + bd);
+    ERR("[OPTION]\nPORT=1193,abc\n" + bd, 2, "PORT");
+    ERR("[OPTION]\nPORT=1193,1193\n" + bd, 2, "PORT");
+    ERR("[OPTION]\nPORT=,\n" + bd, 2, "PORT");
     ERR("[OPTION]\nB25=yes\n" + bd, 2, "数字");
     ERR("[OPTION]\nB25=2\n" + bd, 2, "範囲");
     WARN("[OPTION]\nPROT=1192\n" + bd, 2, "知らない項目");

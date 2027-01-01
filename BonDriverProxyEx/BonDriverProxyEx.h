@@ -53,7 +53,8 @@
 
 #define MAX_HOSTS	8	// listen()できるソケットの最大数
 static char g_Host[512];
-static char g_Port[8];
+static char g_Port[256];	// "," separated
+#define MAX_LISTEN	64	// addresses x ports
 static char g_DriverDir[MAX_PATH + 16];
 static size_t g_PacketFifoSize;
 static DWORD g_TsPacketBufSize;

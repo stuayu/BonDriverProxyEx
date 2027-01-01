@@ -230,9 +230,33 @@ private:
 		choice(s, "ICON", { "BDPEX_ICON_DEFAULT", "BDPEX_ICON_GREEN", "BDPEX_ICON_YELLO", "BDPEX_ICON_ORANGE", "BDPEX_ICON_BLUE" });
 		if (const Entry *e = get(s, "PORT"))
 		{
-			const bool digits = !e->value.empty() && e->value.find_first_not_of("0123456789") == std::string::npos;
-			if (!digits || std::atoll(e->value.c_str()) < 1 || std::atoll(e->value.c_str()) > 65535)
-				error(e->line, u8"PORT は 1 から 65535 の数字だけで指定してください: " + u(e->value));
+			// "," で区切って複数指定できる (すべてのアドレスが、すべてのポートで待ち受ける)
+			std::vector<long long> ports;
+			bool valid = true;
+			for (size_t pos = 0; pos <= e->value.size();)
+			{
+				size_t comma = e->value.find(',', pos);
+				if (comma == std::string::npos)
+					comma = e->value.size();
+				const std::string one = trim(e->value.substr(pos, comma - pos));
+				pos = comma + 1;
+				if (one.empty())
+					continue;
+				const bool digits = one.find_first_not_of("0123456789") == std::string::npos;
+				const long long v = digits ? std::atoll(one.c_str()) : 0;
+				if (v < 1 || v > 65535)
+					valid = false;
+				else if (std::find(ports.begin(), ports.end(), v) != ports.end())
+					error(e->line, u8"PORT に同じ番号が 2 回書かれています: " + u(one));
+				else
+					ports.push_back(v);
+			}
+			if (!valid || ports.empty())
+				error(e->line, u8"PORT は 1 から 65535 の数字を、複数なら , で区切って指定してください: " + u(e->value));
+			const Entry *a = get(s, "ADDRESS");
+			const size_t addresses = a ? 1 + std::count(a->value.begin(), a->value.end(), ',') : 1;
+			if (ports.size() * addresses > 64)
+				error(e->line, u8"待ち受けは「アドレスの数 × ポートの数」で 64 までです");
 		}
 		if (const Entry *e = get(s, "ADDRESS"))
 			if (e->value.find_first_of(";#") != std::string::npos)
