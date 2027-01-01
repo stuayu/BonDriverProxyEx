@@ -27,5 +27,5 @@ inline int ioctlsocket(int s, long cmd, unsigned long *arg){
   if(cmd==FIONBIO){ int flags=::fcntl(s,F_GETFL,0); if(*arg) flags|=O_NONBLOCK; else flags&=~O_NONBLOCK; return ::fcntl(s,F_SETFL,flags); }
   return -1;
 }
-inline int shutdown(int s, int h){ return ::shutdown(s,h); }
+// shutdown() is the one from <sys/socket.h>: a wrapper with the same name and signature would call itself.
 #endif

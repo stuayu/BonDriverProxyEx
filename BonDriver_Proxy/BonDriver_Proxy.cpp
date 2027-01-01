@@ -950,11 +950,14 @@ extern "C" __declspec(dllexport) BOOL SetBonDriver(LPCSTR p)
 }
 
 #ifdef __linux__
+// Defined after every other global of this file, so it is constructed last and destroyed
+// first: g_InstanceList and g_Lock are still alive when the remaining clients are deleted.
 static void BonDriverProxyLinuxDetach();
-__attribute__((constructor)) static void BonDriverProxyLinuxInit()
-{
-	Init(NULL);
-	std::atexit(BonDriverProxyLinuxDetach);
+namespace {
+struct BonDriverProxyLinuxModule {
+	BonDriverProxyLinuxModule() { Init(NULL); }
+	~BonDriverProxyLinuxModule() { BonDriverProxyLinuxDetach(); }
+} g_LinuxModule;
 }
 static void BonDriverProxyLinuxDetach()
 {

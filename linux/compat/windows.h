@@ -167,8 +167,10 @@ inline BOOL InitializeCriticalSectionAndSpinCount(CRITICAL_SECTION *cs, DWORD){ 
 
 // All waitable state (events and thread completion) is guarded by one mutex and
 // announced on one condition variable, so waiting on several handles needs no polling.
-inline std::mutex &bdpWaitMutex(){ static std::mutex m; return m; }
-inline std::condition_variable &bdpWaitCv(){ static std::condition_variable c; return c; }
+// Never destroyed: detached threads may still be waiting while the process exits, and
+// destroying a condition variable with waiters blocks forever.
+inline std::mutex &bdpWaitMutex(){ static std::mutex *m = new std::mutex; return *m; }
+inline std::condition_variable &bdpWaitCv(){ static std::condition_variable *c = new std::condition_variable; return *c; }
 
 struct BdpHandle {
   enum Kind { kEvent, kThread, kFile, kModule } kind = kEvent;
