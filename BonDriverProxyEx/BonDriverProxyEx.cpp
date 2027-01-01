@@ -1224,7 +1224,11 @@ DWORD cProxyServerEx::Process()
 								}
 							}
 							else
+							{
+								if (m_pRouteTable)
+									RouteLog("SetChannel failed: %s space %u channel %u", m_strBonDriver ? m_strBonDriver : "-", dwReqSpace, dwReqChannel);
 								makePacket(eSetChannel2, (DWORD)0xff);
+							}
 						}
 					}
 #ifdef HAVE_UI

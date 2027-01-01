@@ -20,17 +20,18 @@ def main():
     work.mkdir()
     port = free_port()
     shutil.copy(root / "BonDriverProxyEx", work / "BonDriverProxyEx")
-    for name in ("DummyT1.so", "DummyM1.so"):
+    for name in ("DummyT1.so", "DummyM1.so", "DummyF1.so"):
         shutil.copy(here / "DummyBonDriver.so", work / name)
     # the multi tuner comes first in the ini: terrestrial must still prefer the dedicated one
     (work / "BonDriverProxyEx.ini").write_text(
         "[OPTION]\nADDRESS=127.0.0.1\nPORT=%d\nB25=0\nB61=0\n"
-        "[BONDRIVER]\n00=Multi;DummyM1.so\n01=Terra;DummyT1.so\nDIR_PATH=\n[SYSTEM]\n"
+        "[BONDRIVER]\n00=Multi;DummyM1.so\n01=Broken;DummyF1.so\n02=Terra;DummyT1.so\nDIR_PATH=\n[SYSTEM]\n"
         "[PUBLISH]\nALL=GR,BS,CS\nTERR=GR\nNONE=J83B\n" % port)
-    for client, name in (("A", "TERR"), ("B", "ALL"), ("C", "ALL"), ("D", "ALL"), ("E", "NONE")):
+    for client, name in (("A", "TERR"), ("B", "ALL"), ("C", "ALL"), ("D", "ALL"), ("E", "NONE"), ("H", "ALL"), ("I", "ALL")):
         shutil.copy(root / "BonDriver_Proxy.so", work / ("Client%s.so" % client))
         (work / ("Client%s.ini" % client)).write_text(
-            "[OPTION]\nADDRESS=127.0.0.1\nPORT=%d\nBONDRIVER=%s\nB25=0\nB61=0\n" % (port, name))
+            "[OPTION]\nADDRESS=127.0.0.1\nPORT=%d\nBONDRIVER=%s\nB25=0\nB61=0\nCHANNEL_LOCK=%d\n"
+            % (port, name, 255 if client in "HI" else 0))
 
     srv = subprocess.Popen([str(work / "BonDriverProxyEx")], cwd=str(work),
                            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,

@@ -1,4 +1,5 @@
 // Dummy BonDriver for the Linux end-to-end test.
+// A copy named DummyF*.so is a broken terrestrial tuner: OpenTuner fails.
 // A copy named DummyT*.so acts as a terrestrial only tuner, DummyM*.so as a multi
 // tuner (terrestrial in a different channel order, plus BS). buf[8]/buf[9] tell the
 // client which file produced a packet.
@@ -19,12 +20,12 @@ std::string selfName() {
     std::string s = info.dli_fname;
     return s.substr(s.find_last_of('/') + 1);
 }
-char modelOf() { std::string s = selfName(); return s.size() > 6 && (s[5] == 'T' || s[5] == 'M') ? s[5] : 0; }
+char modelOf() { std::string s = selfName(); return s.size() > 6 && (s[5] == 'T' || s[5] == 'M' || s[5] == 'F') ? s[5] : 0; }
 
 class DummyBonDriver : public IBonDriver3 {
 public:
     DummyBonDriver() : opened_(false), space_(0x7fffffff), channel_(0x7fffffff) {}
-    const BOOL OpenTuner() override { opened_ = true; return TRUE; }
+    const BOOL OpenTuner() override { if (modelOf() == 'F') return FALSE; opened_ = true; return TRUE; }
     void CloseTuner() override { opened_ = false; }
     const BOOL SetChannel(const BYTE) override { return TRUE; }
     const float GetSignalLevel() override { return 42.0f; }
@@ -72,7 +73,7 @@ public:
         return u"";
     }
     LPCTSTR EnumChannelName(const DWORD dwSpace, const DWORD dwChannel) override {
-        if (modelOf() == 'T') {
+        if (modelOf() == 'T' || modelOf() == 'F') {
             if (dwSpace == 0 && dwChannel == 0) return u"NHK";
             if (dwSpace == 0 && dwChannel == 1) return u"ETV";
             return u"";

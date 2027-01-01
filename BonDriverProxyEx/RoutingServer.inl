@@ -45,6 +45,12 @@ static void RouteLog(const char *fmt, ...)
 	FILE *f = fopen(g_RouteLogPath, "a");
 	if (!f)
 		return;
+	fseek(f, 0, SEEK_END);
+	if (ftell(f) > 1024 * 1024)	// a client retrying for ever must not fill the disk
+	{
+		fclose(f);
+		return;
+	}
 	SYSTEMTIME st;
 	::GetLocalTime(&st);
 	fprintf(f, "%04d-%02d-%02d %02d:%02d:%02d ", st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond);
@@ -322,11 +328,13 @@ cProxyServerEx::RouteResult cProxyServerEx::RouteChannel(DWORD &space, DWORD &ch
 		{
 			if (!SelectBonDriver(c.key, bChannelLock))
 			{
+				RouteLog("group %s: no driver could be selected", c.key);
 				DetachTuner();
 				continue;
 			}
 			if (m_pIBon == NULL && (CreateBonDriver() == NULL || m_pIBon2 == NULL))
 			{
+				RouteLog("group %s: CreateBonDriver failed (%s)", c.key, m_strBonDriver);
 				DetachTuner();
 				continue;
 			}
@@ -335,6 +343,7 @@ cProxyServerEx::RouteResult cProxyServerEx::RouteChannel(DWORD &space, DWORD &ch
 				m_bTunerOpen = OpenTuner();
 				if (!m_bTunerOpen)
 				{
+					RouteLog("group %s: OpenTuner failed (%s)", c.key, m_strBonDriver);
 					DetachTuner();
 					continue;
 				}
@@ -344,5 +353,6 @@ cProxyServerEx::RouteResult cProxyServerEx::RouteChannel(DWORD &space, DWORD &ch
 		channel = c.channel;
 		return ROUTE_OK;
 	}
+	RouteLog("no tuner for space %u channel %u", space, channel);
 	return ROUTE_NO_TUNER;
 }

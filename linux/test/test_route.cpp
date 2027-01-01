@@ -108,8 +108,26 @@ int main(int argc, char **argv) {
     CHECK(c->SetChannel(0, 1));        // NHK is still on the terrestrial tuner
     CHECK(receives(c, 'T', 0, 0));
 
+    // priority 255 on both tuners: a newcomer must not move either of them
+    {
+        d->Release(); c->Release(); b->Release(); a->Release();
+        std::this_thread::sleep_for(std::chrono::seconds(1));
+        IBonDriver3 *x = load('H'), *y = load('I'), *z = load('D');   // H, I: CHANNEL_LOCK=255
+        CHECK(x && y && z);
+        if (x && y && z) {
+            CHECK(x->OpenTuner() && x->SetChannel(0, 1));      // NHK on the terrestrial tuner
+            CHECK(receives(x, 'T', 0, 0));
+            CHECK(y->OpenTuner() && y->SetChannel(1, 0));      // BS1 on the multi tuner
+            CHECK(receives(y, 'M', 1, 0));
+            CHECK(z->OpenTuner());
+            z->SetChannel(1, 1);                               // BS3: everything is locked
+            CHECK(receives(x, 'T', 0, 0));
+            CHECK(receives(y, 'M', 1, 0));
+            z->Release(); y->Release(); x->Release();
+        }
+        a = b = c = d = nullptr;
+    }
     // disconnect everybody: the server must free the tuners of the closed connections
-    a->Release(); b->Release(); c->Release(); d->Release();
     std::this_thread::sleep_for(std::chrono::seconds(1));
     IBonDriver3 *f = load('B');        // publish name ALL, never released: exiting must not crash or hang
     CHECK(f != nullptr);
