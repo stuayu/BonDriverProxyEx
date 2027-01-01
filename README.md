@@ -372,6 +372,18 @@ TERR=GR
 | 確認したこと | 空間の自動判定、地上波の相乗りと割り当て、CATV (ISDB-C) の受信、接続と切断の繰り返し、数分間の連続受信 |
 | 未確認 | BS/CS の受信、地上波専用と衛星専用を分けた構成、J.83B、Release_DLL 版、サービス版 |
 
+## ini の検査 (開発中)
+
+```
+BonDriverProxyEx.exe --check            ; exe と同じ名前の ini を検査
+BonDriverProxyEx.exe --check 別の.ini   ; 指定した ini を検査
+```
+
+- ドライバーの読み込みや待ち受けはしないので、動作中でも実行できます。
+- 行番号と直し方を表示します。終了コードは 0 (エラーなし) / 1 (エラーあり) / 2 (ini が読めない) です。
+- PowerShell では `.\BonDriverProxyEx.exe --check | Out-String` のようにパイプすると、結果と終了コードを受け取れます。
+- サーバーの起動時と「ini再読み込み」でも検査します。問題があれば通知を出し、`<ini名>.check.log` に書きます。起動は止めません。
+
 ## Linux (開発中)
 
 画面なしのサーバー `BonDriverProxyEx` と、クライアント `BonDriver_Proxy.so` をビルドできます。ini の書き方は Windows と同じです。

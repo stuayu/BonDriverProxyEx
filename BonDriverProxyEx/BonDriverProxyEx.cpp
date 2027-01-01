@@ -82,6 +82,8 @@ static BOOL g_bRetryThreadRunning = FALSE;
 
 static void LoadRoutingSettings(const char *szIniPath);
 
+#include "IniCheckServer.inl"
+
 static int Init(HMODULE hModule)
 {
 	char szIniPath[MAX_PATH + 16] = { '\0' };
@@ -112,6 +114,7 @@ static int Init(HMODULE hModule)
 	CloseHandle(hFile);
 	strcpy(g_IniPath, szIniPath);
 	LoadRoutingSettings(szIniPath);
+	CheckIniAtStartup(szIniPath);
 
 	GetPrivateProfileStringA("OPTION", "ADDRESS", "127.0.0.1", g_Host, sizeof(g_Host), szIniPath);
 	GetPrivateProfileStringA("OPTION", "PORT", "1192", g_Port, sizeof(g_Port), szIniPath);
@@ -2522,6 +2525,22 @@ void NotifyIcon(int mode)
 	}
 }
 
+// ini に問題があるときは通知を出す (詳細は <ini>.check.log)
+static void NotifyIniIssues()
+{
+	if (g_IniIssues.empty())
+		return;
+	NOTIFYICONDATA nid = {};
+	nid.cbSize = sizeof(nid);
+	nid.hWnd = g_hWnd;
+	nid.uID = ID_TASKTRAY;
+	nid.uFlags = NIF_INFO;
+	nid.dwInfoFlags = inicheck::hasError(g_IniIssues) ? NIIF_ERROR : NIIF_WARNING;
+	StringCchPrintf(nid.szInfoTitle, _countof(nid.szInfoTitle), _T("ini の設定に問題があります (%d 件)"), static_cast<int>(g_IniIssues.size()));
+	StringCchPrintf(nid.szInfo, _countof(nid.szInfo), _T("詳しくは %s.ini.check.log を見てください"), g_szAppName);
+	Shell_NotifyIcon(NIM_MODIFY, &nid);
+}
+
 #include "AutoUpdate.h"
 #include "MainView.h"
 #include "TrayPopup.h"
@@ -2681,7 +2700,10 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT iMsg, WPARAM wParam, LPARAM lParam)
 				PostQuitMessage(0);
 			}
 			else
+			{
+				NotifyIniIssues();
 				MessageBox(hWnd, _T("再読み込みしました。"), _T("Info"), MB_OK);
+			}
 			return 0;
 		}
 
@@ -2720,6 +2742,10 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE/*hPrevInstance*/, LPSTR/*lpCmd
 {
 	// 高DPI環境で文字がぼやけないようにする
 	SetProcessDPIAware();
+
+	// --check [ini]: 検査だけして終わる (チューナーにもポートにも触れない)
+	if (__argc >= 2 && strcmp(__argv[1], "--check") == 0)
+		return RunIniCheck(__argc >= 3 ? __argv[2] : NULL);
 
 #if _DEBUG
 	// デバッグ用のログファイルを作成
@@ -2828,6 +2854,7 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE/*hPrevInstance*/, LPSTR/*lpCmd
 	InsertMenu(g_hMenu, 2, MF_BYPOSITION | MF_STRING, ID_TASKTRAY_EXIT, _T("終了"));
 	InsertMenu(g_hMenu, ID_TASKTRAY_EXIT, MF_BYCOMMAND | MF_STRING, ID_UPDATE_CHECK, _T("更新を確認"));
 	NotifyIcon(0);
+	NotifyIniIssues();
 	AutoUpdate::Start(g_hWnd, WM_UPDATE_NOTIFY, g_AutoUpdateMode, g_UpdateCheckHours, UpdateFreeze, UpdateUnfreeze);
 
 	// メッセージループ
@@ -2888,7 +2915,8 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE/*hPrevInstance*/, LPSTR/*lpCmd
 #ifdef __linux__
 int main(int argc, char **argv)
 {
-	(void)argc; (void)argv;
+	if (argc >= 2 && strcmp(argv[1], "--check") == 0)
+		return RunIniCheck(argc >= 3 ? argv[2] : NULL);
 	return WinMain(NULL, NULL, NULL, 0);
 }
 #endif

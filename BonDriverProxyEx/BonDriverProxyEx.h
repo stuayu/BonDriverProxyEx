@@ -19,6 +19,7 @@
 #include <vector>
 #include <cstdarg>
 #include "Routing.h"
+#include "IniCheck.h"
 #ifdef USE_B25_DECODER_DLL
 #include "B25Decoder/IB25Decoder.h"
 #include "B25Decoder/B25DecoderAdapter.h"

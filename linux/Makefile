@@ -8,7 +8,7 @@ TEST_TIMEOUT ?= 240
 
 all: BonDriverProxyEx BonDriver_Proxy.so
 
-BonDriverProxyEx: $(ROOT)/BonDriverProxyEx/BonDriverProxyEx.cpp $(ROOT)/BonDriverProxyEx/BonDriverProxyEx.h $(ROOT)/BonDriverProxyEx/Routing.h $(ROOT)/BonDriverProxyEx/RoutingServer.inl
+BonDriverProxyEx: $(ROOT)/BonDriverProxyEx/BonDriverProxyEx.cpp $(ROOT)/BonDriverProxyEx/BonDriverProxyEx.h $(ROOT)/BonDriverProxyEx/Routing.h $(ROOT)/BonDriverProxyEx/RoutingServer.inl $(ROOT)/BonDriverProxyEx/IniCheck.h $(ROOT)/BonDriverProxyEx/IniCheckServer.inl
 	$(CXX) $(CXXFLAGS) $(COMMON_FLAGS) $< -o $@ $(LDFLAGS)
 
 BonDriver_Proxy.so: $(ROOT)/BonDriver_Proxy/BonDriver_Proxy.cpp
@@ -16,7 +16,8 @@ BonDriver_Proxy.so: $(ROOT)/BonDriver_Proxy/BonDriver_Proxy.cpp
 
 # ---- end-to-end test ----
 TESTDIR := test
-test: BonDriverProxyEx BonDriver_Proxy.so $(TESTDIR)/DummyBonDriver.so $(TESTDIR)/test_proxy $(TESTDIR)/test_route
+test: BonDriverProxyEx BonDriver_Proxy.so $(TESTDIR)/DummyBonDriver.so $(TESTDIR)/test_proxy $(TESTDIR)/test_route $(TESTDIR)/test_inicheck
+	$(TESTDIR)/test_inicheck $(ROOT)/BonDriverProxyEx_Sample.ini
 	timeout -k 10 $(TEST_TIMEOUT) python3 $(TESTDIR)/run_test.py
 	timeout -k 10 $(TEST_TIMEOUT) python3 $(TESTDIR)/run_route_test.py
 
@@ -32,6 +33,9 @@ $(TESTDIR)/test_proxy: $(TESTDIR)/test_proxy.cpp
 $(TESTDIR)/test_stress: $(TESTDIR)/test_stress.cpp
 	$(CXX) $(CXXFLAGS) $(COMMON_FLAGS) $< -o $@ $(LDFLAGS)
 
+$(TESTDIR)/test_inicheck: $(TESTDIR)/test_inicheck.cpp $(ROOT)/BonDriverProxyEx/IniCheck.h $(ROOT)/BonDriverProxyEx/Routing.h
+	$(CXX) $(CXXFLAGS) $(COMMON_FLAGS) $< -o $@ $(LDFLAGS)
+
 # load test; "make BonDriverProxyEx.asan" first to run the server under AddressSanitizer
 stress: BonDriverProxyEx BonDriver_Proxy.so $(TESTDIR)/DummyBonDriver.so $(TESTDIR)/test_stress
 	timeout -k 10 900 python3 $(TESTDIR)/run_stress_test.py 60 5
@@ -40,7 +44,7 @@ BonDriverProxyEx.asan: BonDriverProxyEx
 	$(CXX) $(CXXFLAGS) $(COMMON_FLAGS) -fsanitize=address -fno-omit-frame-pointer $(ROOT)/BonDriverProxyEx/BonDriverProxyEx.cpp -o $@ $(LDFLAGS)
 
 clean:
-	rm -f BonDriverProxyEx BonDriverProxyEx.asan $(TESTDIR)/test_stress BonDriver_Proxy.so BonDriverProxyEx.ini BonDriver_Proxy.ini DummyBonDriver.so $(TESTDIR)/DummyBonDriver.so $(TESTDIR)/test_proxy $(TESTDIR)/test_route
+	rm -f $(TESTDIR)/test_inicheck BonDriverProxyEx BonDriverProxyEx.asan $(TESTDIR)/test_stress BonDriver_Proxy.so BonDriverProxyEx.ini BonDriver_Proxy.ini DummyBonDriver.so $(TESTDIR)/DummyBonDriver.so $(TESTDIR)/test_proxy $(TESTDIR)/test_route
 	rm -rf $(TESTDIR)/route_work
 
 .PHONY: all test stress clean
