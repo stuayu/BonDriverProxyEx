@@ -26,6 +26,12 @@ std::string selfName() {
     std::string s = info.dli_fname;
     return s.substr(s.find_last_of('/') + 1);
 }
+// A copy named DummyS<phase>.so takes 6 seconds in one call only:
+// o OpenTuner, s SetChannel, g GetSignalLevel, c CloseTuner, r Release, e EnumChannelName.
+void slow(char phase) {
+    const std::string s = selfName();
+    if (s.size() > 6 && s[5] == 'S' && s[6] == phase) std::this_thread::sleep_for(std::chrono::seconds(6));
+}
 char modelOf() { std::string s = selfName(); return s.size() > 6 && (s[5] == 'T' || s[5] == 'M' || s[5] == 'F' || s[5] == 'C') ? s[5] : 0; }
 
 // ---- extended TSMF carriers (model 'C') ----
@@ -79,10 +85,10 @@ uint64_t frameNow() {
 class DummyBonDriver : public IBonDriver3 {
 public:
     DummyBonDriver() : opened_(false), space_(0x7fffffff), channel_(0x7fffffff) {}
-    const BOOL OpenTuner() override { if (modelOf() == 'F') return FALSE; opened_ = true; return TRUE; }
-    void CloseTuner() override { opened_ = false; }
+    const BOOL OpenTuner() override { slow('o'); if (modelOf() == 'F') return FALSE; opened_ = true; return TRUE; }
+    void CloseTuner() override { slow('c'); opened_ = false; }
     const BOOL SetChannel(const BYTE) override { return TRUE; }
-    const float GetSignalLevel() override { return 42.0f; }
+    const float GetSignalLevel() override { slow('g'); return 42.0f; }
     const DWORD WaitTsStream(const DWORD = 0) override { return WAIT_OBJECT_0; }
     const DWORD GetReadyCount() override { return 1; }
     const BOOL GetTsStream(BYTE *pDst, DWORD *pdwSize, DWORD *pdwRemain) override {
@@ -126,7 +132,7 @@ public:
         return TRUE;
     }
     void PurgeTsStream() override {}
-    void Release() override { delete this; }
+    void Release() override { slow('r'); delete this; }
     LPCTSTR GetTunerName() override { return u"DummyBonDriver"; }
     const BOOL IsTunerOpening() override { return opened_; }
     LPCTSTR EnumTuningSpace(const DWORD dwSpace) override {
@@ -141,6 +147,7 @@ public:
         return u"";
     }
     LPCTSTR EnumChannelName(const DWORD dwSpace, const DWORD dwChannel) override {
+        slow('e');
         if (modelOf() == 'C') {
             static const char16_t *const names[] = { u"C1", u"C2", u"C3", u"C4", u"C5" };
             return (dwSpace == 0 && dwChannel < 5) ? names[dwChannel] : u"";
@@ -164,6 +171,7 @@ public:
         return u"";
     }
     const BOOL SetChannel(const DWORD dwSpace, const DWORD dwChannel) override {
+        slow('s');
         space_ = dwSpace; channel_ = dwChannel; counter_ = 0; next_ = frameNow(); return TRUE;
     }
     const DWORD GetCurSpace() override { return space_; }

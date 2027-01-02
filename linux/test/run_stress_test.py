@@ -26,11 +26,17 @@ def run(seed, iterations):
     for name in ("DummyT1.so", "DummyM1.so"):
         shutil.copy(here / "DummyBonDriver.so", work / name)
     (work / "BonDriverProxyEx.ini").write_text(
-        "[OPTION]\nADDRESS=127.0.0.1\nPORT=%d\nB25=0\nB61=0\n"
+        "[OPTION]\nADDRESS=127.0.0.1\nPORT=%d\nB25=0\nB61=0\nGROUP_LOCK=%s\n"
         "[BONDRIVER]\n00=Multi;DummyM1.so\n01=Terra;DummyT1.so\nDIR_PATH=\n[SYSTEM]\n"
-        "[PUBLISH]\nALL=GR,BS,CS ; comment\nTERR=GR\n" % port)
+        "[PUBLISH]\nALL=GR,BS,CS ; comment\nTERR=GR\n" % (port, os.environ.get("GROUP_LOCK", "0")))
+    if os.environ.get("NO_PUBLISH"):
+        ini = work / "BonDriverProxyEx.ini"
+        ini.write_text(ini.read_text().split("[PUBLISH]")[0])
     # client, name, channel lock
-    for i, (name, lock) in enumerate((("ALL", 0), ("ALL", 0), ("TERR", 0), ("TERR", 255), ("Multi", 0), ("Terra", 1))):
+    names = (("ALL", 0), ("ALL", 0), ("TERR", 0), ("TERR", 255), ("Multi", 0), ("Terra", 1))
+    if os.environ.get("NO_PUBLISH"):
+        names = (("Multi", 0), ("Multi", 0), ("Terra", 0), ("Terra", 255), ("Multi", 0), ("Terra", 1))
+    for i, (name, lock) in enumerate(names):
         shutil.copy(root / "BonDriver_Proxy.so", work / ("Client%d.so" % i))
         (work / ("Client%d.ini" % i)).write_text(
             "[OPTION]\nADDRESS=127.0.0.1\nPORT=%d\nBONDRIVER=%s\nB25=0\nB61=0\nCHANNEL_LOCK=%d\n" % (port, name, lock))

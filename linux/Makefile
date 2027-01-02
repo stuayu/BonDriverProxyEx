@@ -8,7 +8,7 @@ TEST_TIMEOUT ?= 240
 
 all: BonDriverProxyEx BonDriver_Proxy.so
 
-BonDriverProxyEx: $(ROOT)/BonDriverProxyEx/BonDriverProxyEx.cpp $(ROOT)/BonDriverProxyEx/BonDriverProxyEx.h $(ROOT)/BonDriverProxyEx/Routing.h $(ROOT)/BonDriverProxyEx/RoutingServer.inl $(ROOT)/BonDriverProxyEx/IniCheck.h $(ROOT)/BonDriverProxyEx/IniCheckServer.inl $(ROOT)/BonDriverProxyEx/BondServer.inl $(ROOT)/BonDriverProxyEx/CreateTimeout.inl $(ROOT)/BonDriverProxyEx/TsmfBond.h
+BonDriverProxyEx: $(ROOT)/BonDriverProxyEx/BonDriverProxyEx.cpp $(ROOT)/BonDriverProxyEx/BonDriverProxyEx.h $(ROOT)/BonDriverProxyEx/Routing.h $(ROOT)/BonDriverProxyEx/RoutingServer.inl $(ROOT)/BonDriverProxyEx/IniCheck.h $(ROOT)/BonDriverProxyEx/IniCheckServer.inl $(ROOT)/BonDriverProxyEx/BondServer.inl $(ROOT)/BonDriverProxyEx/CreateTimeout.inl $(ROOT)/BonDriverProxyEx/GroupLock.inl $(ROOT)/BonDriverProxyEx/TsmfBond.h
 	$(CXX) $(CXXFLAGS) $(COMMON_FLAGS) $< -o $@ $(LDFLAGS)
 
 BonDriver_Proxy.so: $(ROOT)/BonDriver_Proxy/BonDriver_Proxy.cpp
@@ -16,18 +16,24 @@ BonDriver_Proxy.so: $(ROOT)/BonDriver_Proxy/BonDriver_Proxy.cpp
 
 # ---- end-to-end test ----
 TESTDIR := test
-test: BonDriverProxyEx BonDriver_Proxy.so $(TESTDIR)/DummyBonDriver.so $(TESTDIR)/test_proxy $(TESTDIR)/test_route $(TESTDIR)/test_inicheck $(TESTDIR)/test_bond $(TESTDIR)/test_tsmfbond
+test: BonDriverProxyEx BonDriver_Proxy.so $(TESTDIR)/DummyBonDriver.so $(TESTDIR)/test_proxy $(TESTDIR)/test_route $(TESTDIR)/test_inicheck $(TESTDIR)/test_bond $(TESTDIR)/test_tsmfbond $(TESTDIR)/test_lock $(TESTDIR)/test_stress
 	bash $(TESTDIR)/test_settings.sh
 	$(TESTDIR)/test_tsmfbond
 	$(TESTDIR)/test_inicheck $(ROOT)/BonDriverProxyEx_Sample.ini
 	timeout -k 10 $(TEST_TIMEOUT) python3 $(TESTDIR)/run_test.py
 	timeout -k 10 $(TEST_TIMEOUT) python3 $(TESTDIR)/run_route_test.py
 	timeout -k 10 $(TEST_TIMEOUT) python3 $(TESTDIR)/run_bond_test.py
+	timeout -k 10 $(TEST_TIMEOUT) python3 $(TESTDIR)/run_lock_test.py
+	GROUP_LOCK=1 timeout -k 10 600 python3 $(TESTDIR)/run_stress_test.py 60 3
+	GROUP_LOCK=1 NO_PUBLISH=1 timeout -k 10 600 python3 $(TESTDIR)/run_stress_test.py 60 3
 
 $(TESTDIR)/test_route: $(TESTDIR)/test_route.cpp
 	$(CXX) $(CXXFLAGS) $(COMMON_FLAGS) $< -o $@ $(LDFLAGS)
 
 $(TESTDIR)/test_bond: $(TESTDIR)/test_bond.cpp
+	$(CXX) $(CXXFLAGS) $(COMMON_FLAGS) $< -o $@ $(LDFLAGS)
+
+$(TESTDIR)/test_lock: $(TESTDIR)/test_lock.cpp
 	$(CXX) $(CXXFLAGS) $(COMMON_FLAGS) $< -o $@ $(LDFLAGS)
 
 $(TESTDIR)/test_tsmfbond: $(TESTDIR)/test_tsmfbond.cpp $(ROOT)/BonDriverProxyEx/TsmfBond.h
@@ -53,7 +59,7 @@ BonDriverProxyEx.asan: BonDriverProxyEx
 	$(CXX) $(CXXFLAGS) $(COMMON_FLAGS) -fsanitize=address -fno-omit-frame-pointer $(ROOT)/BonDriverProxyEx/BonDriverProxyEx.cpp -o $@ $(LDFLAGS)
 
 clean:
-	rm -f $(TESTDIR)/test_inicheck BonDriverProxyEx BonDriverProxyEx.asan $(TESTDIR)/test_stress BonDriver_Proxy.so BonDriverProxyEx.ini BonDriver_Proxy.ini DummyBonDriver.so $(TESTDIR)/DummyBonDriver.so $(TESTDIR)/test_proxy $(TESTDIR)/test_route $(TESTDIR)/test_bond $(TESTDIR)/test_tsmfbond
-	rm -rf $(TESTDIR)/route_work $(TESTDIR)/bond_work
+	rm -f $(TESTDIR)/test_inicheck BonDriverProxyEx BonDriverProxyEx.asan $(TESTDIR)/test_stress BonDriver_Proxy.so BonDriverProxyEx.ini BonDriver_Proxy.ini DummyBonDriver.so $(TESTDIR)/DummyBonDriver.so $(TESTDIR)/test_proxy $(TESTDIR)/test_route $(TESTDIR)/test_bond $(TESTDIR)/test_tsmfbond $(TESTDIR)/test_lock
+	rm -rf $(TESTDIR)/route_work $(TESTDIR)/bond_work $(TESTDIR)/lock_work
 
 .PHONY: all test stress clean

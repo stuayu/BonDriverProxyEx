@@ -67,8 +67,10 @@ int main(int argc, char **argv) {
     // Everything is disconnected: both tuners must be usable again.
     std::this_thread::sleep_for(std::chrono::seconds(2));
     IBonDriver3 *a = dynamic_cast<IBonDriver3 *>(creators[0]());   // publish ALL
-    IBonDriver3 *b = dynamic_cast<IBonDriver3 *>(creators[1]());   // publish ALL
-    if (!a || !b || !a->OpenTuner() || !b->OpenTuner() || !a->SetChannel(0, 0) || !b->SetChannel(0, 1)) {
+    // without [PUBLISH] (see run_stress_test.py) the second one has to use the other group
+    const bool noPublish = std::getenv("NO_PUBLISH") != nullptr;
+    IBonDriver3 *b = dynamic_cast<IBonDriver3 *>(creators[noPublish ? 2 : 1]());
+    if (!a || !b || !a->OpenTuner() || !b->OpenTuner() || !a->SetChannel(0, noPublish ? 1 : 0) || !b->SetChannel(0, 1)) {
         std::printf("FAIL: server unusable after the load\n");
         return 1;
     }
@@ -81,8 +83,8 @@ int main(int argc, char **argv) {
             DWORD size = 0, remain = 0;
             if (!d->GetTsStream(&p, &size, &remain) || size < 188) continue;
             const BYTE *last = p + (size / 188 - 1) * 188;
-            if (d == a && last[8] == 'T' && last[7] == 1) dedicated = true;   // ETV on the terrestrial tuner
-            if (d == b && last[8] == 'M' && last[7] == 1) other = true;       // NHK on the multi tuner
+            if (d == (noPublish ? b : a) && last[8] == 'T' && last[7] == 1) dedicated = true;   // ETV on the terrestrial tuner
+            if (d == (noPublish ? a : b) && last[8] == 'M' && last[7] == 1) other = true;       // NHK on the multi tuner
         }
     }
     a->Release();

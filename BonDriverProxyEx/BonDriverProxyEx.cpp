@@ -87,6 +87,8 @@ static std::atomic<int> g_BondThreads(0);
 
 #include "IniCheckServer.inl"
 #include "CreateTimeout.inl"
+static void BuildGroupLocks(const char *szIniPath);
+static cCriticalSection *GroupLockFor(const char *name);
 
 static int Init(HMODULE hModule)
 {
@@ -327,6 +329,7 @@ static int Init(HMODULE hModule)
 
 
 	LoadBondSettings(szIniPath);	// needs the driver groups
+	BuildGroupLocks(szIniPath);
 
 #if _DEBUG && DETAILLOG2
 	for (int i = 0; i < MAX_DRIVERS; i++)
@@ -391,7 +394,7 @@ static void ShutdownInstances()
 		size_t num = g_InstanceList.size();
 		g_Lock.Leave();
 #endif
-		if (num == 0 && g_BondThreads == 0)
+		if (num == 0 && g_BondThreads == 0 && g_Destructing == 0)
 			break;
 		Sleep(10);
 	}
@@ -433,6 +436,7 @@ cProxyServerEx::cProxyServerEx() : m_Error(TRUE, FALSE)
 	m_hTsRead = NULL;
 	m_pTsReaderArg = NULL;
 	m_bInternal = false;
+	m_pGroupLock = NULL;
 	dwSendDrop = 0;
 	m_dwSpace = m_dwChannel = 0x7fffffff; // INT_MAX
 	m_pDriversMapKey = m_strBonDriver = NULL;
@@ -443,6 +447,8 @@ cProxyServerEx::cProxyServerEx() : m_Error(TRUE, FALSE)
 
 cProxyServerEx::~cProxyServerEx()
 {
+	cDestructing destructing;	// first, so that it is destroyed last
+	cGroupLock group(m_pGroupLock);
 	LOCK(g_Lock); // グローバルロックを取得
 	g_InstanceList.remove(this);
 
@@ -460,10 +466,7 @@ cProxyServerEx::~cProxyServerEx()
 	{
 		if (m_hTsRead)
 		{
-			m_pTsReaderArg->StopTsRead = TRUE;
-			::WaitForSingleObject(m_hTsRead, INFINITE);
-			::CloseHandle(m_hTsRead);
-			delete m_pTsReaderArg;
+			StopTsReaderThread();
 		}
 
 		try { Release(); } catch (...) {} // リソースの解放
@@ -474,7 +477,7 @@ cProxyServerEx::~cProxyServerEx()
 			StopTsReceive(); // TS受信を停止
 	}
 	// 使うクライアントがいなくなったBonDriverの枠とモジュールを解放
-	FreeUnusedDrivers();
+	FreeUnusedDrivers(m_pGroupLock);
 	if (m_s != INVALID_SOCKET)
 	{
 		::shutdown(m_s, SD_BOTH);
@@ -547,9 +550,32 @@ DWORD cProxyServerEx::Process()
 			// コマンド処理の全体をロックするので、BonDriver_Proxyをロードして自分自身に
 			// 接続させるとデッドロックする
 			// しかしそうしなければ困る状況と言うのは多分無いと思うので、これは仕様と言う事で
-			LOCK(g_Lock);
 			cPacketHolder *pPh;
 			m_fifoRecv.Pop(&pPh);
+			// The lock of the group this connection uses; it is decided by the group name.
+			cCriticalSection *pLock = m_pGroupLock;
+			if (g_GroupLock && pPh->GetCommand() == eSelectBonDriver && pPh->GetBodyLength() > sizeof(char) &&
+				pPh->m_pPacket->payload[pPh->GetBodyLength() - 1] == '\0')
+			{
+				std::string name((const char *)(pPh->m_pPacket->payload));
+				const size_t colon = name.rfind(':');
+				if (colon != std::string::npos && (name.compare(colon, std::string::npos, ":desc") == 0 || name.compare(colon, std::string::npos, ":asc") == 0))
+					name.resize(colon);
+				cCriticalSection *pSelected = GroupLockFor(name.c_str());
+				if (pSelected && pSelected != pLock)
+				{
+					if (m_pIBon)
+					{
+						// moving a tuner in use to a group with another lock is not supported
+						makePacket(eSelectBonDriver, FALSE);
+						delete pPh;
+						break;
+					}
+					pLock = m_pGroupLock = pSelected;
+				}
+			}
+			cGroupLock group(pLock);
+			LOCK(g_Lock);
 #if _DEBUG && DETAILLOG2
 			{
 				char *CommandName[]={
@@ -724,10 +750,7 @@ DWORD cProxyServerEx::Process()
 				{
 					if (m_hTsRead)
 					{
-						m_pTsReaderArg->StopTsRead = TRUE;
-						::WaitForSingleObject(m_hTsRead, INFINITE);
-						::CloseHandle(m_hTsRead);
-						delete m_pTsReaderArg;
+						StopTsReaderThread();
 					}
 					CloseTuner();
 				}
@@ -749,7 +772,7 @@ DWORD cProxyServerEx::Process()
 			{
 				if (m_hTsRead)
 				{
-					m_pTsReaderArg->TsLock.Enter();
+					EnterTsLock(m_pTsReaderArg->TsLock);
 					if (m_pTsReaderArg->TsReceiversList.size() <= 1)
 					{
 						PurgeTsStream();
@@ -844,7 +867,7 @@ DWORD cProxyServerEx::Process()
 							{
 								// 現在の配信リストには優先度255のインスタンスが既にいるか？
 								BOOL bFind = FALSE;
-								m_pTsReaderArg->TsLock.Enter();
+								EnterTsLock(m_pTsReaderArg->TsLock);
 								for (auto pReceiver : m_pTsReaderArg->TsReceiversList)
 								{
 									if ((pReceiver != this) && (pReceiver->m_bChannelLock == 0xff))
@@ -930,12 +953,7 @@ DWORD cProxyServerEx::Process()
 										{
 											if (m_hTsRead)
 											{
-												m_pTsReaderArg->StopTsRead = TRUE;
-												::WaitForSingleObject(m_hTsRead, INFINITE);
-												::CloseHandle(m_hTsRead);
-												//m_hTsRead = NULL;
-												delete m_pTsReaderArg;
-												//m_pTsReaderArg = NULL;
+												StopTsReaderThread();
 											}
 											CloseTuner();
 											//m_bTunerOpen = FALSE;
@@ -989,7 +1007,7 @@ DWORD cProxyServerEx::Process()
 									m_channelName = pInstance1->m_channelName;
 									if (m_hTsRead)
 									{
-										m_pTsReaderArg->TsLock.Enter();
+										EnterTsLock(m_pTsReaderArg->TsLock);
 										m_pTsReaderArg->TsReceiversList.push_back(this);
 										m_pTsReaderArg->TsLock.Leave();
 									}
@@ -1151,14 +1169,15 @@ DWORD cProxyServerEx::Process()
 									{
 										m_hTsRead = pInstance->m_hTsRead;
 										m_pTsReaderArg = pInstance->m_pTsReaderArg;
-										LOCK(m_pTsReaderArg->TsLock);
+										EnterTsLock(m_pTsReaderArg->TsLock);
 										m_pTsReaderArg->TsReceiversList.push_back(this);
+										m_pTsReaderArg->TsLock.Leave();
 										break;
 									}
 								}
 							}
 							if (m_hTsRead)
-								m_pTsReaderArg->TsLock.Enter();
+								EnterTsLock(m_pTsReaderArg->TsLock);
 							bSuccess = SetChannel(dwReqSpace, dwReqChannel);
 							if (m_hTsRead)
 							{
@@ -1237,7 +1256,7 @@ DWORD cProxyServerEx::Process()
 												pInstance->m_pTsReaderArg = m_pTsReaderArg;
 												if (m_hTsRead)
 												{
-													m_pTsReaderArg->TsLock.Enter();
+													EnterTsLock(m_pTsReaderArg->TsLock);
 													m_pTsReaderArg->TsReceiversList.push_back(pInstance);
 													m_pTsReaderArg->TsLock.Leave();
 												}
@@ -1380,7 +1399,7 @@ DWORD cProxyServerEx::Process()
 			if (pPh->GetCommand() == eSetChannel2)
 			{
 				LOCK(g_Lock);
-				FreeUnusedDrivers();
+				FreeUnusedDrivers(m_pGroupLock);
 			}
 			delete pPh;
 			break;
@@ -1805,6 +1824,21 @@ DWORD WINAPI cProxyServerEx::TsReader(LPVOID pv)
 	return ret;
 }
 
+// The caller is the only user of the reader. The members are cleared first, because
+// others read them under g_Lock, which is released while waiting.
+void cProxyServerEx::StopTsReaderThread()
+{
+	stTsReaderArg *pArg = m_pTsReaderArg;
+	HANDLE hThread = m_hTsRead;
+	m_pTsReaderArg = NULL;
+	m_hTsRead = NULL;
+	pArg->StopTsRead = TRUE;
+	cUnlockGlobal unlocked;
+	::WaitForSingleObject(hThread, INFINITE);
+	::CloseHandle(hThread);
+	delete pArg;
+}
+
 void cProxyServerEx::StopTsReceive()
 {
 	// このメソッドは必ず、
@@ -1813,6 +1847,7 @@ void cProxyServerEx::StopTsReceive()
 	// の2つを満たす状態で呼び出す事
 	BOOL bStopReader = FALSE;
 	{
+		cUnlockGlobal unlocked;
 		LOCK(m_pTsReaderArg->TsLock);
 		std::list<cProxyServerEx *>::iterator it = m_pTsReaderArg->TsReceiversList.begin();
 		while (it != m_pTsReaderArg->TsReceiversList.end())
@@ -1852,11 +1887,7 @@ void cProxyServerEx::StopTsReceive()
 	// TsReaderはTsLockを取るので、ロックを解放してから終了を待つ
 	if (bStopReader)
 	{
-		::WaitForSingleObject(m_hTsRead, INFINITE);
-		::CloseHandle(m_hTsRead);
-		m_hTsRead = NULL;
-		delete m_pTsReaderArg;
-		m_pTsReaderArg = NULL;
+		StopTsReaderThread();
 	}
 }
 
@@ -2171,7 +2202,7 @@ BOOL cProxyServerEx::SelectBonDriver(LPCSTR p, BYTE bChannelLock)
 	// 選択したインスタンスが既にTSストリーム配信中なら、その配信対象リストに自身を追加
 	if (m_hTsRead)
 	{
-		m_pTsReaderArg->TsLock.Enter();
+		EnterTsLock(m_pTsReaderArg->TsLock);
 		m_pTsReaderArg->TsReceiversList.push_back(this);
 		m_pTsReaderArg->TsLock.Leave();
 	}
@@ -2193,7 +2224,13 @@ BOOL cProxyServerEx::SelectBonDriver(LPCSTR p, BYTE bChannelLock)
 			IBonDriver *(*f)() = (IBonDriver *(*)())::GetProcAddress(m_hModule, "CreateBonDriver");
 			if (f)
 			{
-				m_pIBon = createtimeout::Create(f, m_strBonDriver);
+				IBonDriver *created = nullptr;
+				{
+					const char *path = m_strBonDriver;
+					cUnlockGlobal unlocked;
+					created = createtimeout::Create(f, path);
+				}
+				m_pIBon = created;
 				if (m_pIBon)
 				{
 					m_pIBon2 = dynamic_cast<IBonDriver2*>(m_pIBon);
@@ -2218,8 +2255,10 @@ BOOL cProxyServerEx::SelectBonDriver(LPCSTR p, BYTE bChannelLock)
 const BOOL cProxyServerEx::OpenTuner(void)
 {
 	BOOL b = FALSE;
-	if (m_pIBon)
-		b = m_pIBon->OpenTuner();
+	IBonDriver *p = m_pIBon;
+	cUnlockGlobal unlocked;
+	if (p)
+		b = p->OpenTuner();
 	if (g_OpenTunerRetDelay != 0)
 		::Sleep(g_OpenTunerRetDelay);
 	return b;
@@ -2227,22 +2266,30 @@ const BOOL cProxyServerEx::OpenTuner(void)
 
 void cProxyServerEx::CloseTuner(void)
 {
-	if (m_pIBon)
-		m_pIBon->CloseTuner();
+	IBonDriver *p = m_pIBon;
+	if (g_GroupLock)
+		m_channelName = _T("");	// it points into the driver
+	cUnlockGlobal unlocked;
+	if (p)
+		p->CloseTuner();
 }
 
 void cProxyServerEx::PurgeTsStream(void)
 {
-	if (m_pIBon)
-		m_pIBon->PurgeTsStream();
+	IBonDriver *p = m_pIBon;
+	cUnlockGlobal unlocked;
+	if (p)
+		p->PurgeTsStream();
 }
 
 // g_Lockを保持して呼ぶこと
 // vstDriverはSelectBonDriver()で並べ替えられるので、添字ではなくbonNumberで照合する
-void cProxyServerEx::FreeUnusedDrivers()
+void cProxyServerEx::FreeUnusedDrivers(const cCriticalSection *pGroupLock)
 {
 	for (auto &&pair : DriversMap)
 	{
+		if (g_GroupLock && GroupLockFor(pair.first) != pGroupLock)
+			continue;
 		for (auto &&drv : pair.second)
 		{
 			if (!drv.bUsed)
@@ -2268,75 +2315,100 @@ void cProxyServerEx::FreeUnusedDrivers()
 	}
 }
 
+static void ReleaseBonDriver(IBonDriver *p)
+{
+#ifdef _WIN32
+	if (g_SandBoxedRelease)
+	{
+		__try { p->Release(); }
+		__except (EXCEPTION_EXECUTE_HANDLER){}
+	}
+	else
+		p->Release();
+#else
+	(void)g_SandBoxedRelease;
+	p->Release();
+#endif
+}
+
 void cProxyServerEx::Release(void)
 {
-	if (m_pIBon)
+	IBonDriver *p = m_pIBon;
+	if (!p)
+		return;
+	if (g_GroupLock)
 	{
-#ifdef _WIN32
-		if (g_SandBoxedRelease)
-		{
-			__try { m_pIBon->Release(); }
-			__except (EXCEPTION_EXECUTE_HANDLER){}
-		}
-		else
-			m_pIBon->Release();
-#else
-		(void)g_SandBoxedRelease;
-		m_pIBon->Release();
-#endif
+		// nobody may see the object while it is being released without g_Lock
+		m_pIBon = m_pIBon2 = m_pIBon3 = NULL;
+		m_channelName = _T("");
 	}
+	cUnlockGlobal unlocked;
+	ReleaseBonDriver(p);
 }
 
 LPCTSTR cProxyServerEx::EnumTuningSpace(const DWORD dwSpace)
 {
 	LPCTSTR pStr = NULL;
-	if (m_pIBon2)
-		pStr = m_pIBon2->EnumTuningSpace(dwSpace);
+	IBonDriver2 *p = m_pIBon2;
+	cUnlockGlobal unlocked;
+	if (p)
+		pStr = p->EnumTuningSpace(dwSpace);
 	return pStr;
 }
 
 LPCTSTR cProxyServerEx::EnumChannelName(const DWORD dwSpace, const DWORD dwChannel)
 {
 	LPCTSTR pStr = NULL;
-	if (m_pIBon2)
-		pStr = m_pIBon2->EnumChannelName(dwSpace, dwChannel);
+	IBonDriver2 *p = m_pIBon2;
+	cUnlockGlobal unlocked;
+	if (p)
+		pStr = p->EnumChannelName(dwSpace, dwChannel);
 	return pStr;
 }
 
 const BOOL cProxyServerEx::SetChannel(const DWORD dwSpace, const DWORD dwChannel)
 {
 	BOOL b = FALSE;
-	if (m_pIBon2)
-		b = m_pIBon2->SetChannel(dwSpace, dwChannel);
+	IBonDriver2 *p = m_pIBon2;
+	cUnlockGlobal unlocked;
+	if (p)
+		b = p->SetChannel(dwSpace, dwChannel);
 	return b;
 }
 
 const DWORD cProxyServerEx::GetTotalDeviceNum(void)
 {
 	DWORD d = 0;
-	if (m_pIBon3)
-		d = m_pIBon3->GetTotalDeviceNum();
+	IBonDriver3 *p = m_pIBon3;
+	cUnlockGlobal unlocked;
+	if (p)
+		d = p->GetTotalDeviceNum();
 	return d;
 }
 
 const DWORD cProxyServerEx::GetActiveDeviceNum(void)
 {
 	DWORD d = 0;
-	if (m_pIBon3)
-		d = m_pIBon3->GetActiveDeviceNum();
+	IBonDriver3 *p = m_pIBon3;
+	cUnlockGlobal unlocked;
+	if (p)
+		d = p->GetActiveDeviceNum();
 	return d;
 }
 
 const BOOL cProxyServerEx::SetLnbPower(const BOOL bEnable)
 {
 	BOOL b = FALSE;
-	if (m_pIBon3)
-		b = m_pIBon3->SetLnbPower(bEnable);
+	IBonDriver3 *p = m_pIBon3;
+	cUnlockGlobal unlocked;
+	if (p)
+		b = p->SetLnbPower(bEnable);
 	return b;
 }
 
 #include "RoutingServer.inl"
 #include "BondServer.inl"
+#include "GroupLock.inl"
 
 #if defined(HAVE_UI) || defined(BUILD_AS_SERVICE)
 struct HostInfo{

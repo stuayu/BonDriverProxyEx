@@ -194,7 +194,8 @@ private:
 	cEvent m_Error;
 	BOOL m_bTunerOpen;
 	HANDLE m_hTsRead;
-	bool m_bInternal;	// session of a bonded carrier: no socket, driven through the FIFOs
+	bool m_bInternal;
+	cCriticalSection *m_pGroupLock;	// lock of the selected group (GROUP_LOCK=1)	// session of a bonded carrier: no socket, driven through the FIFOs
 	class cBondDriver;	// BondServer.inl
 	IBonDriver *CreateBondDriver();
 	cPacketFifo m_fifoSend;
@@ -213,7 +214,8 @@ private:
 
 	BOOL SelectBonDriver(LPCSTR p, BYTE bChannelLock);
 	IBonDriver *CreateBonDriver();
-	static void FreeUnusedDrivers();
+	static void FreeUnusedDrivers(const cCriticalSection *pGroupLock);
+	void StopTsReaderThread();
 
 	// publish names
 	enum RouteResult { ROUTE_OK, ROUTE_NO_CHANNEL, ROUTE_NO_TUNER, ROUTE_LOCKED };
@@ -250,6 +252,37 @@ public:
 
 static std::list<cProxyServerEx *> g_InstanceList;
 static cCriticalSection g_Lock;
+
+// [OPTION] GROUP_LOCK=1: commands are serialized per tuner group, and g_Lock is released
+// while a BonDriver is being called, so that a slow tuner delays only its own group.
+// Lock order: group lock, then g_Lock, then stTsReaderArg::TsLock.
+static bool g_GroupLock;
+// The caller holds g_Lock exactly once (and the lock of its group).
+struct cUnlockGlobal
+{
+	cUnlockGlobal() { if (g_GroupLock) g_Lock.Leave(); }
+	~cUnlockGlobal() { if (g_GroupLock) g_Lock.Enter(); }
+};
+// TsReader holds TsLock while it calls the driver, so do not keep g_Lock while waiting for it.
+static void EnterTsLock(cCriticalSection &lock)
+{
+	cUnlockGlobal unlocked;
+	lock.Enter();
+}
+// Counts destructors still running: they release g_Lock, and shutdown has to wait for them.
+static std::atomic<int> g_Destructing{0};
+struct cDestructing
+{
+	cDestructing() { ++g_Destructing; }
+	~cDestructing() { --g_Destructing; }
+};
+// Holds the lock of a tuner group, if there is one.
+struct cGroupLock
+{
+	cCriticalSection *m_p;
+	explicit cGroupLock(cCriticalSection *p) : m_p(p) { if (m_p) m_p->Enter(); }
+	~cGroupLock() { if (m_p) m_p->Leave(); }
+};
 static cEvent g_ShutdownEvent(TRUE, FALSE);
 #if defined(HAVE_UI) || defined(BUILD_AS_SERVICE)
 static HANDLE g_hListenThread;

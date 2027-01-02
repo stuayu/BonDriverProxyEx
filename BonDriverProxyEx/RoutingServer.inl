@@ -210,10 +210,7 @@ void cProxyServerEx::DetachTuner()
 		{
 			if (m_hTsRead)
 			{
-				m_pTsReaderArg->StopTsRead = TRUE;
-				::WaitForSingleObject(m_hTsRead, INFINITE);
-				::CloseHandle(m_hTsRead);
-				delete m_pTsReaderArg;
+				StopTsReaderThread();
 				m_hTsRead = NULL;
 			}
 			CloseTuner();
@@ -232,7 +229,7 @@ void cProxyServerEx::DetachTuner()
 	m_dwSpace = m_dwChannel = 0x7fffffff;
 	m_channelName = _T("");
 	m_bChannelLock = 0;
-	FreeUnusedDrivers();
+	FreeUnusedDrivers(m_pGroupLock);
 }
 
 // 3: already receiving the channel, 2: a tuner is free, 1: a tuner can be taken over, 0: all locked

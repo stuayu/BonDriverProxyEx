@@ -9,6 +9,8 @@ test/test_route
 test/route_work/
 BonDriverProxyEx.asan
 test/test_stress
+test/test_lock
+test/lock_work/
 test/test_inicheck
 test/test_bond
 test/test_tsmfbond
