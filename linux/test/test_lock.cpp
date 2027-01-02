@@ -31,7 +31,11 @@ bool session(Create create) {
         d->PurgeTsStream();
         ok = d->SetChannel(0, 1);
     }
-    if (ok) d->CloseTuner();
+    if (ok) {
+        d->CloseTuner();
+        // disconnecting at once would let the server drop the command
+        std::this_thread::sleep_for(std::chrono::milliseconds(300));
+    }
     d->Release();
     return ok;
 }
