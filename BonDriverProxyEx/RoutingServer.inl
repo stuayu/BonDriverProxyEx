@@ -125,14 +125,29 @@ const route::Group *cProxyServerEx::GroupInfo(char *key)
 			IBonDriver *pIBon = nullptr;
 			if (f)
 			{
-				try { pIBon = f(); }
-				catch (...) { pIBon = nullptr; }
+				// honours CREATE_TIMEOUT, like the normal connection path
+				pIBon = createtimeout::Create(f, drv.strBonDriver);
 			}
 			if (pIBon)
 			{
 				IBonDriver2 *p2 = dynamic_cast<IBonDriver2 *>(pIBon);
 				if (p2)
+				{
 					enumerate(p2);
+					// some drivers (BonDriver_Proxy among them) list nothing before OpenTuner
+					if (group.spaces.empty())
+					{
+						try
+						{
+							if (p2->OpenTuner())
+							{
+								enumerate(p2);
+								p2->CloseTuner();
+							}
+						}
+						catch (...) {}
+					}
+				}
 				try { pIBon->Release(); }
 				catch (...) {}
 			}
