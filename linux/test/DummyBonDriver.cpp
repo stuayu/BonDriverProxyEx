@@ -136,6 +136,8 @@ public:
     LPCTSTR GetTunerName() override { return u"DummyBonDriver"; }
     const BOOL IsTunerOpening() override { return opened_; }
     LPCTSTR EnumTuningSpace(const DWORD dwSpace) override {
+        // *_needopen.so: nothing can be listed before OpenTuner, like BonDriver_Proxy
+        if (!opened_ && selfName().find("_needopen") != std::string::npos) return nullptr;
         if (modelOf() == 'C') return dwSpace == 0 ? u"CATV" : u"";
         if (modelOf()) {
             if (dwSpace == 0) return u"\u5730\u30c7\u30b8";

@@ -15,18 +15,18 @@ root = here.parent
 work = here / "route_work"
 
 
-def main():
+def main(suffix=""):
     shutil.rmtree(work, ignore_errors=True)
     work.mkdir()
     port = free_port()
     shutil.copy(root / "BonDriverProxyEx", work / "BonDriverProxyEx")
-    for name in ("DummyT1.so", "DummyM1.so", "DummyF1.so"):
+    for name in ("DummyT1%s.so" % suffix, "DummyM1%s.so" % suffix, "DummyF1.so"):
         shutil.copy(here / "DummyBonDriver.so", work / name)
     # the multi tuner comes first in the ini: terrestrial must still prefer the dedicated one
     (work / "BonDriverProxyEx.ini").write_text(
         "[OPTION]\nADDRESS=127.0.0.1\nPORT=%d\nB25=0\nB61=0\n"
-        "[BONDRIVER]\n00=Multi;DummyM1.so\n01=Broken;DummyF1.so\n02=Terra;DummyT1.so\nDIR_PATH=\n[SYSTEM]\n"
-        "[PUBLISH]\nALL=GR,BS,CS\nTERR=GR\nNONE=J83B\n" % port)
+        "[BONDRIVER]\n00=Multi;DummyM1%s.so\n01=Broken;DummyF1.so\n02=Terra;DummyT1%s.so\nDIR_PATH=\n[SYSTEM]\n"
+        "[PUBLISH]\nALL=GR,BS,CS\nTERR=GR\nNONE=J83B\n" % (port, suffix, suffix))
     for client, name in (("A", "TERR"), ("B", "ALL"), ("C", "ALL"), ("D", "ALL"), ("E", "NONE"), ("H", "ALL"), ("I", "ALL")):
         shutil.copy(root / "BonDriver_Proxy.so", work / ("Client%s.so" % client))
         (work / ("Client%s.ini" % client)).write_text(
@@ -79,4 +79,5 @@ def main():
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    # the second run: drivers that list nothing until OpenTuner (a relay through BonDriver_Proxy)
+    sys.exit(main() or main("_needopen"))
