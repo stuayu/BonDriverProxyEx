@@ -24,8 +24,9 @@ test: BonDriverProxyEx BonDriver_Proxy.so $(TESTDIR)/DummyBonDriver.so $(TESTDIR
 	timeout -k 10 $(TEST_TIMEOUT) python3 $(TESTDIR)/run_route_test.py
 	timeout -k 10 $(TEST_TIMEOUT) python3 $(TESTDIR)/run_bond_test.py
 	timeout -k 10 $(TEST_TIMEOUT) python3 $(TESTDIR)/run_lock_test.py
-	GROUP_LOCK=1 timeout -k 10 600 python3 $(TESTDIR)/run_stress_test.py 60 3
-	GROUP_LOCK=1 NO_PUBLISH=1 timeout -k 10 600 python3 $(TESTDIR)/run_stress_test.py 60 3
+	timeout -k 10 600 python3 $(TESTDIR)/run_stress_test.py 60 3
+	GROUP_LOCK=0 timeout -k 10 600 python3 $(TESTDIR)/run_stress_test.py 60 1
+	NO_PUBLISH=1 timeout -k 10 600 python3 $(TESTDIR)/run_stress_test.py 60 3
 
 $(TESTDIR)/test_route: $(TESTDIR)/test_route.cpp
 	$(CXX) $(CXXFLAGS) $(COMMON_FLAGS) $< -o $@ $(LDFLAGS)

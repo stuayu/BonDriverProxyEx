@@ -28,7 +28,7 @@ def run(seed, iterations):
     (work / "BonDriverProxyEx.ini").write_text(
         "[OPTION]\nADDRESS=127.0.0.1\nPORT=%d\nB25=0\nB61=0\nGROUP_LOCK=%s\n"
         "[BONDRIVER]\n00=Multi;DummyM1.so\n01=Terra;DummyT1.so\nDIR_PATH=\n[SYSTEM]\n"
-        "[PUBLISH]\nALL=GR,BS,CS ; comment\nTERR=GR\n" % (port, os.environ.get("GROUP_LOCK", "0")))
+        "[PUBLISH]\nALL=GR,BS,CS ; comment\nTERR=GR\n" % (port, os.environ.get("GROUP_LOCK", "1")))
     if os.environ.get("NO_PUBLISH"):
         ini = work / "BonDriverProxyEx.ini"
         ini.write_text(ini.read_text().split("[PUBLISH]")[0])

@@ -25,8 +25,8 @@ def run(phase, group_lock):
     for name in (slow, "DummyBonDriver.so"):
         shutil.copy(here / "DummyBonDriver.so", work / name)
     (work / "BonDriverProxyEx.ini").write_text(
-        "[OPTION]\nADDRESS=127.0.0.1\nPORT=%d\nB25=0\nB61=0\nGROUP_LOCK=%d\n"
-        "[BONDRIVER]\n00=Slow;%s\n01=Fast;DummyBonDriver.so\nDIR_PATH=\n[SYSTEM]\n" % (port, group_lock, slow))
+        "[OPTION]\nADDRESS=127.0.0.1\nPORT=%d\nB25=0\nB61=0\n%s"
+        "[BONDRIVER]\n00=Slow;%s\n01=Fast;DummyBonDriver.so\nDIR_PATH=\n[SYSTEM]\n" % (port, "" if group_lock is None else "GROUP_LOCK=%d\n" % group_lock, slow))
     for name in ("Slow", "Fast"):
         shutil.copy(root / "BonDriver_Proxy.so", work / (name + ".so"))
         (work / (name + ".ini")).write_text(
@@ -40,7 +40,7 @@ def run(phase, group_lock):
             print("FAIL:", err)
             return False
         try:
-            cli = subprocess.run([str(here / "test_lock"), "free" if group_lock else "blocked"], cwd=str(work),
+            cli = subprocess.run([str(here / "test_lock"), "blocked" if group_lock == 0 else "free"], cwd=str(work),
                                  timeout=90, stdin=subprocess.DEVNULL, capture_output=True, text=True,
                                  errors="replace")
         except subprocess.TimeoutExpired:
@@ -56,8 +56,8 @@ def run(phase, group_lock):
 def main():
     ok = True
     # without the option the fast group has to wait, which proves the dummy is slow
-    for phase, group_lock in [("s", 0), ("c", 0), ("r", 0)] + [(p, 1) for p in PHASES]:
-        print("--- slow %s, GROUP_LOCK=%d" % (PHASES[phase], group_lock), flush=True)
+    for phase, group_lock in [("s", 0), ("c", 0), ("r", 0)] + [(p, 1) for p in PHASES] + [("s", None)]:
+        print("--- slow %s, GROUP_LOCK=%s" % (PHASES[phase], "default" if group_lock is None else group_lock), flush=True)
         ok = run(phase, group_lock) and ok
     if ok:
         shutil.rmtree(work, ignore_errors=True)

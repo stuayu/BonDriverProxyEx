@@ -28,7 +28,7 @@ static std::string DriverFileKey(const char *path)
 static void BuildGroupLocks(const char *szIniPath)
 {
 	g_GroupLocks.clear();
-	g_GroupLock = GetPrivateProfileIntA("OPTION", "GROUP_LOCK", 0, szIniPath) != 0;
+	g_GroupLock = GetPrivateProfileIntA("OPTION", "GROUP_LOCK", 1, szIniPath) != 0;
 	if (!g_GroupLock)
 		return;
 

@@ -253,7 +253,7 @@ public:
 static std::list<cProxyServerEx *> g_InstanceList;
 static cCriticalSection g_Lock;
 
-// [OPTION] GROUP_LOCK=1: commands are serialized per tuner group, and g_Lock is released
+// [OPTION] GROUP_LOCK=1 (default): commands are serialized per tuner group, and g_Lock is released
 // while a BonDriver is being called, so that a slow tuner delays only its own group.
 // Lock order: group lock, then g_Lock, then stTsReaderArg::TsLock.
 static bool g_GroupLock;
