@@ -59,7 +59,12 @@ def create(port, group):
     """SelectBonDriver + CreateBonDriver; returns (created, seconds)."""
     start = time.monotonic()
     with socket.create_connection(("127.0.0.1", port), timeout=30) as s:
-        ok = request(s, 0, group.encode() + b"\0")[0] == 1 and request(s, 1)[0] == 1
+        ok = request(s, 0, group.encode() + b"\0")[0] == 1
+        if ok:
+            try:
+                ok = request(s, 1)[0] == 1
+            except ConnectionError:     # the server closes after a failed CreateBonDriver
+                ok = False
     return ok, time.monotonic() - start
 
 
