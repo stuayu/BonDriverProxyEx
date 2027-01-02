@@ -56,7 +56,7 @@ def run(phase, group_lock):
 def main():
     ok = True
     # without the option the fast group has to wait, which proves the dummy is slow
-    for phase, group_lock in [("s", 0)] + [(p, 1) for p in PHASES]:
+    for phase, group_lock in [("s", 0), ("c", 0), ("r", 0)] + [(p, 1) for p in PHASES]:
         print("--- slow %s, GROUP_LOCK=%d" % (PHASES[phase], group_lock), flush=True)
         ok = run(phase, group_lock) and ok
     if ok:

@@ -47,7 +47,10 @@ int main(int argc, char **argv) {
     std::thread t([&] { session(slow); done = true; });
     long long worst = 0;
     int count = 0;
-    while (!done) {
+    // the client does not wait for CloseTuner and Release, so keep measuring
+    // while the server is still busy with them
+    const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(9);
+    while (!done || std::chrono::steady_clock::now() < until) {
         const auto start = std::chrono::steady_clock::now();
         if (!session(fast)) { std::printf("FAIL: the fast group did not work\n"); _exit(1); }
         const long long ms = std::chrono::duration_cast<std::chrono::milliseconds>(
