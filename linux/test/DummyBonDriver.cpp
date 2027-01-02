@@ -17,6 +17,7 @@
 #include <cstring>
 #include <dlfcn.h>
 #include <string>
+#include <thread>
 
 namespace {
 std::string selfName() {
@@ -179,4 +180,10 @@ private:
 };
 } // namespace
 
-extern "C" IBonDriver *CreateBonDriver() { return new DummyBonDriver(); }
+// A copy named DummyH*.so answers only after 6 seconds, like a relay to a silent server.
+extern "C" IBonDriver *CreateBonDriver()
+{
+    const std::string name = selfName();
+    if (name.size() > 6 && name[5] == 'H') std::this_thread::sleep_for(std::chrono::seconds(6));
+    return new DummyBonDriver();
+}

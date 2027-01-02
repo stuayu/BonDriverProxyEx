@@ -238,6 +238,7 @@ inline LONG InterlockedDecrement(LONG volatile *p){ return __sync_sub_and_fetch(
 inline LONG InterlockedExchange(LONG volatile *p, LONG v){ return __sync_lock_test_and_set(p, v); }
 inline void OutputDebugStringA(const char*){}
 inline void OutputDebugStringW(const WCHAR*){}
+#define COINIT_MULTITHREADED 0
 inline HRESULT CoInitializeEx(void*, DWORD){ return 0; }
 inline void CoUninitialize(){}
 #define SUCCEEDED(x) ((HRESULT)(x)>=0)

@@ -38,10 +38,54 @@ def select_group(port, name):
     return reply[8] == 1
 
 
+def request(s, command, body=b""):
+    """Send one command and return the payload of its reply."""
+    s.sendall(bytes([0xff, command, 0, 0]) + len(body).to_bytes(4, "big") + body)
+
+    def need(n):
+        data = b""
+        while len(data) < n:
+            part = s.recv(n - len(data))
+            if not part:
+                raise ConnectionError("closed")
+            data += part
+        return data
+
+    head = need(8)
+    return need(int.from_bytes(head[4:8], "big"))
+
+
+def create(port, group):
+    """SelectBonDriver + CreateBonDriver; returns (created, seconds)."""
+    start = time.monotonic()
+    with socket.create_connection(("127.0.0.1", port), timeout=30) as s:
+        ok = request(s, 0, group.encode() + b"\0")[0] == 1 and request(s, 1)[0] == 1
+    return ok, time.monotonic() - start
+
+
+def check_create_timeout(port):
+    """A driver that does not return must not stop the other groups."""
+    ok, first = create(port, "Silent")
+    if ok or not 1.5 <= first <= 4:
+        return "first attempt: created=%s after %.1fs" % (ok, first)
+    ok, again = create(port, "Silent")
+    if ok or again > 1:
+        return "second attempt: created=%s after %.1fs" % (ok, again)
+    ok, other = create(port, "Dummy")
+    if not ok or other > 1:
+        return "other group: created=%s after %.1fs" % (ok, other)
+    time.sleep(6)       # the abandoned call has returned by now
+    ok, later = create(port, "Silent")
+    if ok or not 1.5 <= later <= 4:
+        return "after return: created=%s after %.1fs" % (ok, later)
+    time.sleep(6)
+    return None
+
+
 def write_ini(port, extra):
     (root / "BonDriverProxyEx.ini").write_text(
-        "[OPTION]\nADDRESS=127.0.0.1\nPORT=%d, %d\nB25=0\nB61=0\n"
-        "[BONDRIVER]\n00=Dummy;DummyBonDriver.so\nDIR_PATH=\n[SYSTEM]\n" % (port, extra))
+        "[OPTION]\nADDRESS=127.0.0.1\nPORT=%d, %d\nB25=0\nB61=0\nCREATE_TIMEOUT=2\n"
+        "[BONDRIVER]\n00=Dummy;DummyBonDriver.so\n01=Silent;DummyH.so\nDIR_PATH=\n[SYSTEM]\n" % (port, extra))
     (root / "BonDriver_Proxy.ini").write_text(
         "[OPTION]\nADDRESS=127.0.0.1\nPORT=%d\nBONDRIVER=Dummy\nB25=0\nB61=0\n" % port)
 
@@ -84,6 +128,7 @@ def main():
     write_ini(port, extra)
     # Copy the freshly built dummy driver next to the server (LoadLibrary search dir).
     shutil.copy(here / "DummyBonDriver.so", root / "DummyBonDriver.so")
+    shutil.copy(here / "DummyBonDriver.so", root / "DummyH.so")
 
     srv = subprocess.Popen([str(root / "BonDriverProxyEx")], cwd=str(root),
                            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
@@ -99,6 +144,11 @@ def main():
             print("FAIL: second port %d: %s" % (extra, err or "group not selectable"), flush=True)
             return 1
         print("second port %d ok" % extra, flush=True)
+        err = check_create_timeout(port)
+        if err:
+            print("FAIL: CREATE_TIMEOUT:", err, flush=True)
+            return 1
+        print("create timeout ok", flush=True)
         # Own process group, so a timeout also stops anything test_proxy started.
         cli = subprocess.Popen([str(here / "test_proxy")], cwd=str(root),
                                stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,

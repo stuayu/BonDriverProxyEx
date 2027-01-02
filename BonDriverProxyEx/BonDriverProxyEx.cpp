@@ -86,6 +86,7 @@ static bool IsBondModule(HMODULE h);
 static std::atomic<int> g_BondThreads(0);
 
 #include "IniCheckServer.inl"
+#include "CreateTimeout.inl"
 
 static int Init(HMODULE hModule)
 {
@@ -126,6 +127,9 @@ static int Init(HMODULE hModule)
 	g_UpdateCheckHours = static_cast<int>(GetPrivateProfileIntA("OPTION", "UPDATE_CHECK_HOURS", 6, szIniPath));
 #endif
 	g_OpenTunerRetDelay = GetPrivateProfileIntA("OPTION", "OPENTUNER_RETURN_DELAY", 0, szIniPath);
+	g_CreateTimeout = GetPrivateProfileIntA("OPTION", "CREATE_TIMEOUT", 0, szIniPath);
+	if (g_CreateTimeout > 600)
+		g_CreateTimeout = 600;
 	g_SandBoxedRelease = GetPrivateProfileIntA("OPTION", "SANDBOXED_RELEASE", 0, szIniPath);
 	g_DisableUnloadBonDriver = GetPrivateProfileIntA("OPTION", "DISABLE_UNLOAD_BONDRIVER", 0, szIniPath);
 	g_b25_enable = GetPrivateProfileIntA("OPTION", "B25", 0, szIniPath);
@@ -2189,18 +2193,7 @@ BOOL cProxyServerEx::SelectBonDriver(LPCSTR p, BYTE bChannelLock)
 			IBonDriver *(*f)() = (IBonDriver *(*)())::GetProcAddress(m_hModule, "CreateBonDriver");
 			if (f)
 			{
-				m_pIBon = nullptr;
-				try {
-					m_pIBon = f();
-				}
-				catch (const std::exception& e) {
-					OutputDebugStringA("BonDriverProxyEx: CreateBonDriver() C++ exception\n");
-					m_pIBon = nullptr;
-				}
-				catch (...) {
-					OutputDebugStringA("BonDriverProxyEx: CreateBonDriver() unknown C++ exception\n");
-					m_pIBon = nullptr;
-				}
+				m_pIBon = createtimeout::Create(f, m_strBonDriver);
 				if (m_pIBon)
 				{
 					m_pIBon2 = dynamic_cast<IBonDriver2*>(m_pIBon);

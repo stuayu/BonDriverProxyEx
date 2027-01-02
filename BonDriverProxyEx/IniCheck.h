@@ -219,13 +219,14 @@ private:
 	void checkOption()
 	{
 		const Section *s = find("OPTION");
-		checkKeys(s, { "ADDRESS", "PORT", "AUTO_UPDATE", "UPDATE_CHECK_HOURS", "OPENTUNER_RETURN_DELAY", "SANDBOXED_RELEASE",
+		checkKeys(s, { "ADDRESS", "PORT", "AUTO_UPDATE", "UPDATE_CHECK_HOURS", "OPENTUNER_RETURN_DELAY", "CREATE_TIMEOUT", "SANDBOXED_RELEASE",
 			"DISABLE_UNLOAD_BONDRIVER", "B25", "B61", "B61_STRIP", "STRIP", "EMM", "MULTI2ROUND", "ICON" });
 		for (const char *key : { "SANDBOXED_RELEASE", "DISABLE_UNLOAD_BONDRIVER", "B25", "B61", "B61_STRIP", "STRIP", "EMM" })
 			number(s, key, 0, 1);
 		number(s, "AUTO_UPDATE", -1, 1);
 		number(s, "UPDATE_CHECK_HOURS", 1, 24 * 365);
 		number(s, "OPENTUNER_RETURN_DELAY", 0, 600000);
+		number(s, "CREATE_TIMEOUT", 0, 600);
 		number(s, "MULTI2ROUND", 1, 1000);
 		choice(s, "ICON", { "BDPEX_ICON_DEFAULT", "BDPEX_ICON_GREEN", "BDPEX_ICON_YELLO", "BDPEX_ICON_ORANGE", "BDPEX_ICON_BLUE" });
 		if (const Entry *e = get(s, "PORT"))
